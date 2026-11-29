@@ -1,3 +1,4 @@
+import { formatShanghaiTime } from "@/lib/analysis-display";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
   ArrowRight,
@@ -167,6 +168,7 @@ function WorkspacePage() {
   );
   const [uploadedDocument, setUploadedDocument] = useState<UploadedDocument | null>(null);
   const [availableDocuments, setAvailableDocuments] = useState<UploadedDocument[]>([]);
+  const [workspaceLoadFailed, setWorkspaceLoadFailed] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [documentProcessing, setDocumentProcessing] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -187,15 +189,17 @@ function WorkspacePage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getAnalyses(), getAgents(), getAnalysisOptions(), listDocuments()]).then(
-      ([analysesData, agentsData, optionsData, documentsData]) => {
+    Promise.all([getAnalyses(), getAgents(), getAnalysisOptions(), listDocuments()])
+      .then(([analysesData, agentsData, optionsData, documentsData]) => {
         if (cancelled) return;
         setAnalyses(analysesData);
         setAgents(agentsData);
         setOptions(optionsData);
         setAvailableDocuments(documentsData);
-      },
-    );
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceLoadFailed(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -533,7 +537,13 @@ function WorkspacePage() {
           )}
 
           <div className="mt-3 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-            <span>{agents.length || 12} 位 Agent 专家协同</span>
+            <span role={workspaceLoadFailed ? "alert" : "status"}>
+              {workspaceLoadFailed
+                ? "工作区数据加载失败"
+                : options
+                  ? `${agents.length} 位 Agent 专家协同`
+                  : "正在加载工作区…"}
+            </span>
             <span className="text-[color:var(--gold)]/60">|</span>
             <span>招股书 PDF 证据抽取</span>
             <span className="text-[color:var(--gold)]/60">|</span>
@@ -606,7 +616,7 @@ function WorkspacePage() {
                 <div className="p-4">
                   <div className="flex items-center justify-between text-[10.5px] uppercase tracking-wider text-muted-foreground">
                     <span className="tabular text-[color:var(--navy)]">{a.code}</span>
-                    <span className="tabular">{a.createdAt}</span>
+                    <span className="tabular">{formatShanghaiTime(a.createdAt)}</span>
                   </div>
                   <div className="mt-2 text-[14px] font-semibold leading-snug text-[color:var(--navy)]">
                     {a.name}{" "}
@@ -776,7 +786,11 @@ function WorkspacePage() {
               <ConfirmItem
                 icon={Users}
                 label="Agent 队伍"
-                value={`战略层按任务动态选用 · ${options?.agents.length ?? agents.length} 位可用专家`}
+                value={
+                  options
+                    ? `战略层按任务动态选用 · ${options.agents.length} 位可用专家`
+                    : "可用专家数量未知"
+                }
               />
             </div>
 

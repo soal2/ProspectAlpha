@@ -1,7 +1,10 @@
+import { eventDisplay, reportPipelineLabels } from "./analysis-display";
+import { issuerCount } from "./monitor-metrics";
+import type { FrozenRiskScore } from "./analysis-credibility";
 import { ApiError, apiErrorFromResponse, isNotFound, withResourceFallback } from "./api-error";
 import { apiRequestHeaders, redirectToLogin } from "./auth-session";
 import { evidenceLocationLabel, pdfPageNumber } from "./evidence-location";
-import { API_BASE_URL } from "./env";
+import { API_BASE_URL, resolveApiUrl } from "./env";
 import type {
   Agent,
   AnalysisSummary,
@@ -12,7 +15,6 @@ import type {
   BacktestSummary,
   DashboardStats,
   EvidenceDetailItem,
-  EvidenceFeedItem,
   HomepageExample,
   IntakeData,
   KnowledgeData,
@@ -184,7 +186,7 @@ export interface AnalysisRun {
   error_summary?: string | null;
   created_at: string;
   completed_at: string | null;
-  data_cutoff_date: string;
+  data_cutoff_date: string | null;
   rule_snapshot: {
     rule_set_id: string;
     version: string;
@@ -262,6 +264,7 @@ type BackendReport = {
   counterevidence?: Record<string, unknown>[];
   limitations?: string[];
   evidence_index?: Record<string, unknown>[];
+  rendering_note?: string | null;
 };
 
 export type UploadedDocument = {
@@ -371,16 +374,40 @@ export type AnalysisOptions = {
   }[];
 };
 
+type AnalysisListRow = Pick<AnalysisRun, "run_id" | "company_name" | "status" | "created_at"> & {
+  findings: Pick<
+    AnalysisFinding,
+    | "finding_id"
+    | "category"
+    | "confidence"
+    | "severity"
+    | "verification_status"
+    | "requires_human_review"
+  >[];
+  evidence_count: number;
+  corroborated_count: number;
+  external_evidence_count: number;
+  report_risk_level: RiskLevel | null;
+  expert_count: number;
+};
+
+function fetchAnalysisList() {
+  return apiRequest<AnalysisListRow[]>("/analysis-runs");
+}
+
 async function fetchAnalyses(): Promise<AnalysisSummary[]> {
-  const runs = await apiRequest<AnalysisRun[]>("/analysis-runs");
-  return Promise.all(
-    runs.map(async (run) => {
-      const [evidenceCount, report] = await Promise.all([
-        fetchRunEvidence(run.run_id).then((items) => items.length),
-        fetchBackendReport(run.run_id),
-      ]);
-      return toAnalysisSummary(run, evidenceCount, report?.overall_risk_level);
-    }),
+  return summarizeAnalysisList(await fetchAnalysisList());
+}
+
+function summarizeAnalysisList(runs: AnalysisListRow[]) {
+  return runs.map((run) =>
+    toAnalysisSummary(
+      run,
+      run.evidence_count,
+      run.report_risk_level ?? undefined,
+      run.report_risk_level !== null,
+      run.expert_count,
+    ),
   );
 }
 
@@ -390,7 +417,7 @@ async function fetchAnalysis(id: string): Promise<AnalysisSummary | null> {
       apiRequest<AnalysisRun>(`/analysis-runs/${id}`),
       fetchBackendReport(id),
     ]);
-    return toAnalysisSummary(run, undefined, report?.overall_risk_level);
+    return toAnalysisSummary(run, undefined, report?.overall_risk_level, report !== null);
   } catch (err) {
     if (isNotFound(err)) return null;
     throw err;
@@ -416,32 +443,28 @@ async function fetchBacktests(): Promise<BacktestSummary[]> {
 }
 
 async function fetchDashboardStats(): Promise<DashboardStats> {
-  const runs = await apiRequest<AnalysisRun[]>("/analysis-runs");
-  const evidenceCounts = await Promise.all(
-    runs.map(async (run) => (await fetchRunEvidence(run.run_id)).length),
-  );
-  const totalAnalyses = runs.length;
+  return summarizeDashboard(await fetchAnalysisList());
+}
+
+export async function getMonitorData() {
+  const runs = await fetchAnalysisList();
+  return { analyses: summarizeAnalysisList(runs), stats: summarizeDashboard(runs) };
+}
+
+function summarizeDashboard(runs: AnalysisListRow[]): DashboardStats {
   const conclusions = runs.reduce((total, run) => total + run.findings.length, 0);
-  const evidenceCount = evidenceCounts.reduce((total, count) => total + count, 0);
-  const crossValidated = runs.reduce(
-    (total, run) =>
-      total +
-      run.findings.filter(
-        (finding) => (finding.evidence_ids?.length ?? finding.evidence_snippets.length) >= 2,
-      ).length,
-    0,
-  );
+  const evidenceCount = runs.reduce((total, run) => total + run.evidence_count, 0);
+  const reportRuns = runs.filter((run) => run.report_risk_level !== null);
+  const reportEvidenceCount = reportRuns.reduce((total, run) => total + run.evidence_count, 0);
+  const crossValidated = runs.reduce((total, run) => total + run.corroborated_count, 0);
   return {
-    totalAnalyses,
+    totalAnalyses: runs.length,
+    coveredIssuers: issuerCount(runs.map((run) => run.company_name)),
     evidenceCount,
+    externalEvidenceCount: runs.reduce((total, run) => total + run.external_evidence_count, 0),
     conclusions,
-    crossValidationRate: conclusions ? Math.round((crossValidated / conclusions) * 100) : 0,
-    hoursSaved: totalAnalyses * 4,
-    efficiency: totalAnalyses ? 6 : 0,
-    avgSources: conclusions ? Number((evidenceCount / conclusions).toFixed(1)) : 0,
-    tokenK: Math.round(
-      runs.reduce((total, run) => total + run.events.length * 1.2 + run.findings.length * 0.8, 0),
-    ),
+    crossValidationRate: conclusions ? Math.round((crossValidated / conclusions) * 100) : null,
+    evidencePerReport: reportRuns.length ? reportEvidenceCount / reportRuns.length : null,
   };
 }
 
@@ -482,7 +505,27 @@ async function fetchBackendReport(id: string): Promise<BackendReport | null> {
 }
 
 async function fetchTraceData(id: string): Promise<TraceData | null> {
-  return withResourceFallback(apiRequest<TraceData>(`/analysis-runs/${id}/trace`), null);
+  const trace = await withResourceFallback(
+    apiRequest<TraceData>(`/analysis-runs/${id}/trace`),
+    null,
+  );
+  const usedFallback = trace?.flow.some((item) =>
+    item.text.startsWith("报告改由证据门禁记录确定性合成"),
+  );
+  const display = <T extends { text: string }>(item: T): T => {
+    const separator = item.text.indexOf("：");
+    const title = separator < 0 ? item.text : item.text.slice(0, separator);
+    const summary = separator < 0 ? undefined : item.text.slice(separator + 1);
+    const event = eventDisplay({ title, summary });
+    const description =
+      title === "战略层完整报告已生成"
+        ? usedFallback
+          ? "使用确定性证据合成（回退）。"
+          : "战略叙事已通过结构及引用校验。"
+        : event.summary;
+    return { ...item, text: description ? `${event.title}：${description}` : event.title };
+  };
+  return trace ? { ...trace, seed: trace.seed.map(display), flow: trace.flow.map(display) } : null;
 }
 
 function evidenceStatusLabel(status: string): string {
@@ -508,6 +551,7 @@ async function fetchEvidenceDetailItems(id: string): Promise<EvidenceDetailItem[
     );
     return evidence.map((item) => ({
       id: item.evidence_id,
+      verifierStatus: item.verifier_status,
       section: item.section_path,
       page: pdfPageNumber(item.page_number, item.locator_kind),
       location: evidenceLocationLabel({
@@ -544,28 +588,13 @@ async function fetchEvidenceDetailItems(id: string): Promise<EvidenceDetailItem[
 }
 
 async function fetchRunEvidence(id: string): Promise<BackendEvidence[]> {
-  try {
-    return await apiRequest<BackendEvidence[]>(`/analysis-runs/${id}/evidence`);
-  } catch (err) {
-    if (isNotFound(err)) return [];
-    throw err;
-  }
+  return apiRequest<BackendEvidence[]>(`/analysis-runs/${id}/evidence`);
 }
 
 async function fetchKnowledgeData(): Promise<KnowledgeData> {
-  const runs = await apiRequest<AnalysisRun[]>("/analysis-runs");
+  const runs = await fetchAnalysisList();
   const perRunEvidence = await Promise.all(
-    runs.map(async (run) => {
-      try {
-        return {
-          run,
-          evidence: await apiRequest<BackendEvidence[]>(`/analysis-runs/${run.run_id}/evidence`),
-        };
-      } catch (err) {
-        if (isNotFound(err)) return { run, evidence: [] };
-        throw err;
-      }
-    }),
+    runs.map(async (run) => ({ run, evidence: await fetchRunEvidence(run.run_id) })),
   );
   const evidence = perRunEvidence.flatMap(({ run, evidence: items }) => {
     const riskByFinding = Object.fromEntries(
@@ -574,8 +603,8 @@ async function fetchKnowledgeData(): Promise<KnowledgeData> {
     return items.map((item) => ({
       id: item.evidence_id,
       code: String(
-        (run as AnalysisRun & { structured_data?: Record<string, unknown> }).structured_data
-          ?.code ?? "IPO",
+        (run as typeof run & { structured_data?: Record<string, unknown> }).structured_data?.code ??
+          "IPO",
       ),
       name: run.company_name,
       section: item.section_path,
@@ -640,10 +669,11 @@ async function fetchBacktestDetailData(id: string): Promise<BacktestDetailRespon
   return withResourceFallback(apiRequest<BacktestDetailResponse>(`/backtests/${id}`), null);
 }
 
-async function fetchIntakeData(): Promise<IntakeData> {
+async function fetchIntakeData(): Promise<IntakeData & { options: AnalysisOptions }> {
   const options = await fetchAnalysisOptions();
   const activeRuleSet = options.risk_rule_sets.find((item) => item.active);
   return {
+    options,
     checks: [
       {
         label: "后端 API",
@@ -693,7 +723,7 @@ async function requireStreamBody(response: Response): Promise<ReadableStream<Uin
 async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const isFormData = init?.body instanceof FormData;
   const method = init?.method ?? "GET";
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+  const response = await fetch(resolveApiUrl(path), {
     ...init,
     credentials: "include",
     headers: apiRequestHeaders(
@@ -731,6 +761,15 @@ export async function getAnalysisRun(id: string) {
 
 export async function deleteAnalysisRun(id: string) {
   return apiRequest<void>(`/analysis-runs/${id}`, { method: "DELETE" });
+}
+
+export async function getFrozenRiskScore(id: string): Promise<FrozenRiskScore | null> {
+  try {
+    return await apiRequest<FrozenRiskScore>(`/analysis-runs/${id}/risk-score`);
+  } catch (err) {
+    if (isNotFound(err)) return null;
+    throw err;
+  }
 }
 
 export async function getAnalysisProgress(id: string) {
@@ -798,7 +837,7 @@ export async function uploadMarketData(files: { security: File; company: File; p
   body.append("security", files.security);
   body.append("company", files.company);
   body.append("prices", files.prices);
-  const response = await fetch(`${API_BASE_URL}/backtests/market-data/upload`, {
+  const response = await fetch(resolveApiUrl("/backtests/market-data/upload"), {
     method: "POST",
     body,
     credentials: "include",
@@ -871,7 +910,7 @@ export async function updateAnalysisInputs(runId: string, patch: AnalysisRunInpu
 }
 
 export async function startAnalysisRun(runId: string) {
-  const response = await fetch(`${API_BASE_URL}/analysis-runs/${runId}/start`, {
+  const response = await fetch(resolveApiUrl(`/analysis-runs/${runId}/start`), {
     method: "POST",
     credentials: "include",
     headers: apiRequestHeaders({ "content-type": "application/json" }, "POST"),
@@ -976,7 +1015,7 @@ export async function askDocument(
   onDelta: (delta: string, full: string) => void,
   options: { topK?: number; signal?: AbortSignal } = {},
 ): Promise<AskResult> {
-  const response = await fetch(`${API_BASE_URL}/documents/${documentId}/ask`, {
+  const response = await fetch(resolveApiUrl(`/documents/${documentId}/ask`), {
     method: "POST",
     credentials: "include",
     headers: apiRequestHeaders({ "content-type": "application/json" }, "POST"),
@@ -1043,7 +1082,7 @@ export async function chatWithAssistant(
   onDelta: (delta: string, full: string) => void,
   options: { signal?: AbortSignal } = {},
 ): Promise<ChatResult> {
-  const response = await fetch(`${API_BASE_URL}/chat`, {
+  const response = await fetch(resolveApiUrl("/chat"), {
     method: "POST",
     credentials: "include",
     headers: apiRequestHeaders({ "content-type": "application/json" }, "POST"),
@@ -1098,10 +1137,17 @@ export async function streamAnalysisRun(
   runId: string,
   onEvent: (event: AnalysisRunEvent) => void,
   onDone: (run: AnalysisRun) => void,
-  options: { signal?: AbortSignal; after?: number } = {},
+  options: {
+    signal?: AbortSignal;
+    after?: number;
+    onProgress?: (progress: AnalysisProgress) => void;
+  } = {},
 ): Promise<void> {
-  const after = options.after ? `?after=${options.after}` : "";
-  const response = await fetch(`${API_BASE_URL}/analysis-runs/${runId}/stream${after}`, {
+  const query = new URLSearchParams();
+  if (options.after) query.set("after", String(options.after));
+  if (options.onProgress) query.set("progress", "true");
+  const suffix = query.size ? `?${query}` : "";
+  const response = await fetch(resolveApiUrl(`/analysis-runs/${runId}/stream${suffix}`), {
     method: "GET",
     credentials: "include",
     headers: apiRequestHeaders({ accept: "text/event-stream" }, "GET"),
@@ -1128,6 +1174,7 @@ export async function streamAnalysisRun(
             event?: AnalysisRunEvent;
             run?: AnalysisRun;
             message?: string;
+            progress?: AnalysisProgress;
           } & Partial<AnalysisRunEvent>)
         | AnalysisRunEvent;
       try {
@@ -1135,7 +1182,9 @@ export async function streamAnalysisRun(
       } catch {
         continue;
       }
-      if ("type" in evt && evt.type === "event" && evt.event) {
+      if ("type" in evt && evt.type === "progress" && evt.progress) {
+        options.onProgress?.(evt.progress);
+      } else if ("type" in evt && evt.type === "event" && evt.event) {
         onEvent(evt.event);
       } else if ("type" in evt && evt.type === "done" && evt.run) {
         onDone(evt.run);
@@ -1149,8 +1198,9 @@ export async function streamAnalysisRun(
         const event = evt as AnalysisRunEvent;
         onEvent(event);
         if (
-          event.event_type === "analysis_paused" ||
-          event.event_type === "expert_selection_required"
+          !options.onProgress &&
+          (event.event_type === "analysis_paused" ||
+            event.event_type === "expert_selection_required")
         ) {
           onDone(await getAnalysisRun(runId));
           return;
@@ -1158,6 +1208,7 @@ export async function streamAnalysisRun(
       }
     }
   }
+  throw new Error("实时流已断开");
 }
 
 // Risk Rules
@@ -1185,34 +1236,35 @@ export async function deleteRiskRule(ruleId: string) {
   return apiRequest<void>(`/risk-rules/${ruleId}`, { method: "DELETE" });
 }
 
-async function fetchEvidenceFeed(id?: string): Promise<EvidenceFeedItem[]> {
-  if (!id) return [];
-  const trace = await fetchTraceData(id);
-  return trace?.evidenceFeed ?? [];
-}
-
-export async function getEvidenceFeed(id?: string) {
-  return fetchEvidenceFeed(id);
-}
-
 function toAnalysisSummary(
-  run: AnalysisRun,
+  run: AnalysisRun | AnalysisListRow,
   evidenceCountOverride?: number,
   reportRiskLevel?: RiskLevel,
+  hasReport = false,
+  expertCountOverride?: number,
 ): AnalysisSummary {
   const structured =
-    (run as AnalysisRun & { structured_data?: Record<string, unknown> }).structured_data ?? {};
+    (run as typeof run & { structured_data?: Record<string, unknown> }).structured_data ?? {};
   const evidenceCount =
     evidenceCountOverride ??
-    run.findings.reduce((total, finding) => total + finding.evidence_snippets.length, 0);
+    ("events" in run
+      ? run.findings.reduce((total, finding) => total + finding.evidence_snippets.length, 0)
+      : run.evidence_count);
   const highConfidence = run.findings.filter((finding) => finding.confidence >= 0.75).length;
+  const rawPrice = structured.offer_price;
+  const offerPrice =
+    typeof rawPrice === "number" || (typeof rawPrice === "string" && rawPrice.trim())
+      ? Number(rawPrice)
+      : NaN;
   return {
     id: run.run_id,
+    status: run.status,
+    hasReport,
     code: String(structured.code ?? structured.ticker ?? "IPO"),
     name: run.company_name,
     industry: String(structured.industry ?? "港股 IPO"),
-    listingDate: String(structured.listing_date ?? run.data_cutoff_date),
-    offerPrice: Number(structured.offer_price ?? 0),
+    listingDate: String(structured.listing_date || "未知"),
+    offerPrice: Number.isFinite(offerPrice) ? offerPrice : null,
     offerSize: String(structured.offer_size ?? "待确认"),
     riskLevel: reportRiskLevel ?? rateRun(run),
     evidenceCount,
@@ -1220,10 +1272,12 @@ function toAnalysisSummary(
     mode: "expert",
     createdAt: run.created_at,
     experts:
-      run.strategy_plan?.assignments?.length ||
-      run.team_state?.length ||
-      new Set(run.findings.map((finding) => finding.agent_name)).size ||
-      0,
+      expertCountOverride ??
+      ("events" in run
+        ? run.strategy_plan?.assignments?.length ||
+          run.team_state?.length ||
+          new Set(run.findings.map((finding) => finding.agent_name)).size
+        : run.expert_count),
   };
 }
 
@@ -1248,7 +1302,7 @@ async function pollAnalysisRun(runId: string) {
   return latest;
 }
 
-function rateRun(run: AnalysisRun): AnalysisSummary["riskLevel"] {
+function rateRun(run: AnalysisRun | AnalysisListRow): AnalysisSummary["riskLevel"] {
   const admitted = run.findings.filter((finding) =>
     ["supported", "weakly_supported"].includes(finding.verification_status ?? ""),
   );
@@ -1293,6 +1347,7 @@ function toReportData(run: AnalysisRun, report: BackendReport): ReportData {
     id: run.run_id,
     riskLevel: report.overall_risk_level,
     markdown: report.markdown,
+    ...reportPipelineLabels(run.events),
     reviewStatus: report.review_status,
     createdAt: report.created_at,
     themes: report.themes ?? [],
@@ -1300,6 +1355,7 @@ function toReportData(run: AnalysisRun, report: BackendReport): ReportData {
     counterevidence: report.counterevidence ?? [],
     limitations: report.limitations ?? [],
     evidenceIndex: report.evidence_index ?? [],
+    renderingNote: report.rendering_note ?? null,
     toc,
     radar,
     pie,

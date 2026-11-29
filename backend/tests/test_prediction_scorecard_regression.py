@@ -3,7 +3,7 @@
 Expected numbers were captured from ``calculate_hidden_first_score`` while it
 still lived in ``backtesting/service.py``. The dicts below are the contract:
 total score, risk level, bucket breakdown, ablation fields, limitations, and
-the scoring id must stay identical after the move.
+the scoring id remain pinned. Limitations include the unassessed dimensions.
 """
 
 from __future__ import annotations
@@ -116,6 +116,13 @@ TIANYUE_02631_FINDINGS: list[dict[str, Any]] = [
 ]
 
 
+DIMENSION_LIMITATIONS = {
+    "D1": "D1（标准化财务指标）没有可计分因子；贡献为 0 分不代表低风险。",
+    "D2": "D2（非标隐性风险）没有可计分因子；贡献为 0 分不代表低风险。",
+    "D3": "D3（文本粉饰度）没有可计分因子；贡献为 0 分不代表低风险。",
+}
+
+
 def _score(findings: list[dict[str, Any]]) -> dict[str, Any]:
     return calculate_hidden_first_score(findings)
 
@@ -138,7 +145,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 0.0,
                     "without_ext": 0.0,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D2"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -191,7 +198,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 0.0,
                     "without_ext": 35.0,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D2"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -212,7 +219,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 0.0,
                     "without_ext": 0.0,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -233,7 +240,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 0.0,
                     "without_ext": 0.0,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D2"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -254,7 +261,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 2.51,
                     "without_ext": 2.51,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D2"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -275,7 +282,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 0.0,
                     "without_ext": 11.67,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D2"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -296,7 +303,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 3.33,
                     "without_ext": 0.0,
                 },
-                "limitations": [],
+                "limitations": [DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D2"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -325,7 +332,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 3.33,
                     "without_ext": 0.0,
                 },
-                "limitations": [],
+                "limitations": [DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D2"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -346,7 +353,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 0.0,
                     "without_ext": 0.0,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D2"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -367,7 +374,7 @@ def test_regression_pins_match_current_scorecard() -> None:
                     "without_d3": 3.3,
                     "without_ext": 3.3,
                 },
-                "limitations": [EXT_LIMITATION],
+                "limitations": [EXT_LIMITATION, DIMENSION_LIMITATIONS["D1"], DIMENSION_LIMITATIONS["D3"]],
                 "scorecard_version": "ipo-risk-v2-hidden-first",
                 "weight_profile": {"D1": 15.0, "D2": 30.0, "D3": 35.0, "EXT": 20.0},
             },
@@ -414,3 +421,61 @@ def test_tianyue_02631_excerpt_severity_mix() -> None:
     assert result["score"] == 44.29
     assert result["risk_level"] == "medium"
     assert result["scorecard_version"] == "ipo-risk-v2-hidden-first"
+
+
+def test_completed_score_with_findings_explains_unassessed_dimension() -> None:
+    result = _score([{"dimension_code": "D2", "severity": "low"}])
+    assert result["score"] == 3.3
+    assert result["breakdown"]["D1"] == 0
+    assert any("D1" in note and "不代表低风险" in note for note in result["limitations"])
+
+
+def test_completed_run_freezes_the_pinned_02631_score(monkeypatch, tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import create_engine, func, select
+    from sqlalchemy.orm import sessionmaker
+
+    from riskagent.api import analysis
+    from riskagent.api.main import create_app
+    from riskagent.backtesting.service import BacktestService
+    from riskagent.database import Base
+    from riskagent.models import RiskScoreSnapshotRow
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'scores.sqlite'}")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(bind=engine)
+    monkeypatch.setattr(analysis, "backtest_service", BacktestService(session_factory=sessions, initialize=False))
+
+    class SupportedFinding:
+        verification_status = "supported"
+
+        def __init__(self, finding: dict[str, Any]):
+            self.finding = finding
+
+        def model_dump(self) -> dict[str, Any]:
+            return self.finding
+
+    run = SimpleNamespace(
+        run_id="run_02631_regression",
+        status="completed",
+        input_summary={"stock_code": "2631.HK"},
+        findings=[],
+    )
+    monkeypatch.setattr(analysis, "_repo", lambda: SimpleNamespace(get=lambda _: run))
+    client = TestClient(create_app())
+    url = f"/analysis-runs/{run.run_id}/risk-score"
+
+    assert client.post(url).status_code == 409
+    with sessions() as session:
+        assert session.scalar(select(func.count()).select_from(RiskScoreSnapshotRow)) == 0
+
+    run.findings = [SupportedFinding(finding) for finding in TIANYUE_02631_FINDINGS]
+    response = client.post(url)
+    assert response.status_code == 200
+    assert response.json()["score"] == 44.29
+    assert response.json()["risk_level"] == "medium"
+    with sessions() as session:
+        snapshot = session.get(RiskScoreSnapshotRow, response.json()["score_id"])
+        assert snapshot.total_score == 44.29

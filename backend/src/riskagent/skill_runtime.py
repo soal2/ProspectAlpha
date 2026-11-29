@@ -36,7 +36,7 @@ class SkillInvocation(BaseModel):
     skill_version: str
     stock_code: str | None = None
     company_name: str
-    data_cutoff_date: str = ""
+    data_cutoff_date: str | None = None
     document_id: str = ""
     document_block_ids: list[str] = Field(default_factory=list)
     structured_inputs: dict[str, Any] = Field(default_factory=dict)
@@ -133,8 +133,9 @@ def _now() -> str:
 def invocation_cutoff(invocation: SkillInvocation) -> str:
     """Cutoff carried by the invocation, otherwise an explicit structured copy."""
 
-    if invocation.data_cutoff_date.strip():
-        return invocation.data_cutoff_date.strip()
+    cutoff = (invocation.data_cutoff_date or "").strip()
+    if cutoff:
+        return cutoff
     raw = invocation.structured_inputs.get("data_cutoff_date")
     return str(raw).strip() if raw else ""
 

@@ -1,9 +1,16 @@
+import {
+  formatShanghaiTime,
+  FROZEN_SCORE_MEANING,
+  reviewStatusLabel,
+  runStatusLabel,
+} from "@/lib/analysis-display";
+import { frozenScoreDisplay } from "@/lib/analysis-credibility";
 import { createFileRoute, getRouteApi, Link } from "@tanstack/react-router";
 import { Database, Network, Download, ExternalLink, FileBadge, ShieldAlert } from "lucide-react";
 import { useCallback, useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { getReportData } from "@/lib/data-service";
+import { getFrozenRiskScore, getReportData } from "@/lib/data-service";
 import { apiRequestHeaders } from "@/lib/auth-session";
 import { API_BASE_URL } from "@/lib/env";
 import { type RiskLevel } from "@/lib/types";
@@ -12,7 +19,7 @@ import { RiskBadge } from "@/components/risk-badge";
 export const Route = createFileRoute("/analyses/$id/report")({
   loader: async ({ params }) => {
     const report = await getReportData(params.id);
-    return { report };
+    return { report, score: report ? await getFrozenRiskScore(params.id) : null };
   },
   component: ReportPage,
   head: () => ({ meta: [{ title: "港股IPO风险穿透预警报告 · ProspectAlpha" }] }),
@@ -21,8 +28,12 @@ export const Route = createFileRoute("/analyses/$id/report")({
 function ReportPage() {
   const api = getRouteApi("/analyses/$id");
   const { analysis } = api.useLoaderData();
-  const { report } = Route.useLoaderData() as {
+  const { report, score } = Route.useLoaderData() as {
+    score: Awaited<ReturnType<typeof getFrozenRiskScore>>;
     report: {
+      renderingNote: string | null;
+      narrative: string;
+      qa: string;
       markdown: string;
       riskLevel: RiskLevel;
       reviewStatus: string;
@@ -132,17 +143,18 @@ function ReportPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <RiskBadge level={displayedRiskLevel} />
                 <span className="rounded-full bg-card px-2 py-0.5 text-[11px] text-muted-foreground">
-                  {report?.reviewStatus ?? "not_ready"}
+                  {report ? reviewStatusLabel(report.reviewStatus) : "暂无报告"}
                 </span>
               </div>
               <h1 className="mt-3 font-serif text-3xl font-semibold">
                 {analysis.name} · 港股IPO风险穿透预警报告
               </h1>
               <p className="mt-2 text-sm text-muted-foreground">
-                {analysis.evidenceCount} 条证据 · {analysis.experts} 位专家 · 任务 {analysis.id}
+                {report?.evidenceIndex.length ?? 0} 条报告证据索引记录 · {analysis.experts} 位专家 ·
+                任务 {analysis.id}
               </p>
               <p className="mt-1 text-xs text-muted-foreground tabular">
-                生成时间：{report?.createdAt ?? "等待生成"}
+                生成时间：{report ? formatShanghaiTime(report.createdAt) : "等待生成"}
               </p>
             </div>
             <div className="flex shrink-0 gap-1.5">
@@ -185,10 +197,37 @@ function ReportPage() {
               label="风险评级"
               value={riskRatingLabel(displayedRiskLevel)}
             />
-            <HeroStat icon={FileBadge} label="证据" value={analysis.evidenceCount} />
+            <HeroStat
+              icon={FileBadge}
+              label="报告证据索引条目"
+              value={report?.evidenceIndex.length ?? 0}
+            />
             <HeroStat icon={Network} label="专家" value={analysis.experts} />
-            <HeroStat icon={Database} label="报告状态" value={report?.reviewStatus ?? "等待"} />
+            <HeroStat
+              icon={Database}
+              label="报告状态"
+              value={report ? reviewStatusLabel(report.reviewStatus) : "等待生成"}
+            />
           </div>
+          <div className="mt-4 space-y-1 text-sm text-muted-foreground">
+            <p>任务状态：{runStatusLabel(analysis.status)}</p>
+            {report && (
+              <>
+                <p>叙事：{report.narrative}</p>
+                <p>质检：{report.qa}</p>
+              </>
+            )}
+            <p>
+              冻结 IPO 上市风险评分：{score ? frozenScoreDisplay(score).total : "暂无评分"}。
+              {FROZEN_SCORE_MEANING}
+            </p>
+            {score &&
+              frozenScoreDisplay(score).limitations.map((limit) => <p key={limit}>{limit}</p>)}
+            <p>引用页码按上传摘录标注，暂无原始招股书页码映射。</p>
+          </div>
+          {report?.renderingNote && !report.markdown.includes(report.renderingNote) && (
+            <p className="mt-4 text-sm text-muted-foreground">{report.renderingNote}</p>
+          )}
         </header>
 
         <article className="mx-auto max-w-4xl px-8 py-8">

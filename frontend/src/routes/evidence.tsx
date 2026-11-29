@@ -1,3 +1,4 @@
+import { visibleEvidence } from "@/lib/analysis-display";
 import { createFileRoute } from "@tanstack/react-router";
 import { Search, FileText } from "lucide-react";
 import { useState, useEffect, useMemo } from "react";
@@ -34,21 +35,25 @@ function matchesConfidenceBucket(bucket: string, item: KnowledgeEvidence) {
 
 function EvidencePage() {
   const [data, setData] = useState<KnowledgeData | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [company, setCompany] = useState("全部");
   const [section, setSection] = useState("全部");
   const [risk, setRisk] = useState("全部");
   const [confidence, setConfidence] = useState("全部");
-  const [selected, setSelected] = useState<KnowledgeEvidence | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
-    getKnowledgeData().then((d) => {
-      if (!cancelled) {
-        setData(d);
-        setSelected(d.evidence[0] ?? null);
-      }
-    });
+    getKnowledgeData()
+      .then((d) => {
+        if (!cancelled) {
+          setData(d);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -64,6 +69,8 @@ function EvidencePage() {
     });
     return items.sort((a, b) => b.conf - a.conf);
   }, [data, company, section, risk, confidence, keyword]);
+
+  const selected = visibleEvidence(filtered, selectedId);
 
   const facetGroups = useMemo(() => {
     const evidence = data?.evidence ?? [];
@@ -114,8 +121,12 @@ function EvidencePage() {
       {/* facets */}
       <aside className="overflow-y-auto border-r border-border bg-card/40 p-5">
         <h2 className="font-serif text-lg font-semibold">证据知识库</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {data?.stats.totalEvidence ?? 0} 条证据 · {data?.stats.totalCompanies ?? 0} 家公司
+        <p role={loadFailed ? "alert" : "status"} className="mt-1 text-xs text-muted-foreground">
+          {data
+            ? `${data.stats.totalEvidence} 条证据 · ${data.stats.totalCompanies} 家公司`
+            : loadFailed
+              ? "证据库加载失败"
+              : "正在加载证据库…"}
         </p>
         <div className="relative mt-4">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -145,7 +156,7 @@ function EvidencePage() {
                     >
                       <span className="truncate">{item}</span>
                       <span className="text-[10px] tabular">
-                        {item === "全部" ? facet.total : (facet.counts.get(item) ?? 0)}
+                        {data && (item === "全部" ? facet.total : (facet.counts.get(item) ?? 0))}
                       </span>
                     </button>
                   </li>
@@ -161,16 +172,18 @@ function EvidencePage() {
         <div className="flex items-end justify-between">
           <div>
             <h3 className="font-serif text-xl font-semibold">最近沉淀的证据</h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {filtered.length} / {data?.evidence.length ?? 0} 条 · 按证据相关性排序
-            </p>
+            {data && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {filtered.length} / {data.evidence.length} 条 · 按证据相关性排序
+              </p>
+            )}
           </div>
         </div>
         <div className="mt-5 space-y-3">
           {filtered.map((e) => (
             <article
               key={e.id}
-              onClick={() => setSelected(e)}
+              onClick={() => setSelectedId(e.id)}
               className={`cursor-pointer rounded-xl border bg-card p-4 transition hover:border-primary/30 ${
                 selected?.id === e.id ? "border-primary/50" : "border-border"
               }`}

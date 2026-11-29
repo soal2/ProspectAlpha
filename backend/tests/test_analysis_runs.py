@@ -1,11 +1,13 @@
+import json
 from pathlib import Path
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from riskagent.agents import debate as debate_module
 from riskagent.agents.exceptions import DebateLLMError
-from riskagent.analysis_runs import AnalysisRunCreate, _screening_analysis
+from riskagent.analysis_runs import AnalysisRunCreate, RiskFinding, RunEvidence, _screening_analysis
 from riskagent.api.main import create_app
 from riskagent.risk_rules import RiskRuleRepository
 
@@ -120,6 +122,14 @@ def test_analysis_api_creates_ready_run_then_start_completes(
         raise AssertionError("analysis run did not complete")
     findings = client.get(f"/analysis-runs/{run_id}/findings").json()["findings"]
     assert findings
+    evidence = client.get(f"/analysis-runs/{run_id}/evidence").json()
+    report = client.get(f"/analysis-runs/{run_id}/report").json()
+    summary, = client.get("/analysis-runs").json()
+    assert summary["status"] == "completed"
+    assert summary["evidence_count"] == len(evidence)
+    assert summary["corroborated_count"] == 0  # One prospectus, several cited passages.
+    assert summary["external_evidence_count"] == 0
+    assert summary["report_risk_level"] == report["overall_risk_level"]
 
 
 def test_analysis_options_returns_minimal_real_choices(monkeypatch):
@@ -488,3 +498,132 @@ def test_knowledge_reports_api_lists_and_fetches_archived_reports(monkeypatch, t
     assert body["sections"] == [{"title": "财务风险分析", "text": "内容"}]
 
     assert client.get("/knowledge/reports/missing").status_code == 404
+
+
+def test_incomplete_analysis_api_does_not_freeze_score(monkeypatch, analysis_repo_factory):
+    repo = analysis_repo_factory(
+        rule_repository=RiskRuleRepository(Path(__file__).parents[1] / "configs" / "risk_rules.yaml"),
+    )
+    run = repo.create_draft(AnalysisRunCreate(company_name="02631 测试", stock_code="2631.HK"))
+    run.status = "awaiting_industry_confirmation"
+    assert run.findings == run.module_results == []
+    monkeypatch.setattr("riskagent.api.analysis._repo", lambda: repo)
+    repo._save_run(run)
+    score_calls = []
+    monkeypatch.setattr(
+        "riskagent.api.analysis.backtest_service.score_for_analysis_run",
+        lambda candidate: score_calls.append(candidate.run_id) or {"score": 0.0},
+    )
+
+    response = TestClient(create_app()).post(f"/analysis-runs/{run.run_id}/risk-score")
+
+    assert response.status_code == 409
+    assert "incomplete" in response.json()["detail"]
+    assert "absence of findings does not indicate low risk" in response.json()["detail"]
+    assert not score_calls
+
+
+@pytest.mark.parametrize("use_database", [False, True])
+def test_cutoff_is_unknown_until_explicitly_supplied(analysis_repo_factory, tmp_path, use_database):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from riskagent.analysis_runs import AnalysisRunInputPatch
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'runs.sqlite'}")
+    repo = analysis_repo_factory(
+        use_database=use_database,
+        session_factory=sessionmaker(bind=engine),
+        rule_repository=RiskRuleRepository(Path(__file__).parents[1] / "configs" / "risk_rules.yaml"),
+    )
+    run = repo.create_draft(AnalysisRunCreate(company_name="截止日期测试"))
+    assert repo.get(run.run_id).data_cutoff_date is None
+    repo.update_inputs(run.run_id, AnalysisRunInputPatch(data_cutoff_date="2025-06-30"))
+    assert repo.get(run.run_id).data_cutoff_date == "2025-06-30"
+    repo.update_inputs(run.run_id, AnalysisRunInputPatch(data_cutoff_date=None))
+    assert repo.get(run.run_id).data_cutoff_date is None
+
+
+def test_default_list_omits_full_events_and_preserves_detail(tmp_path, monkeypatch, analysis_repo_factory):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from riskagent.models import AnalysisRunRow
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'summary.db'}")
+    AnalysisRunRow.__table__.create(engine)
+    repo = analysis_repo_factory(
+        rule_repository=RiskRuleRepository(Path(__file__).parents[1] / "configs" / "risk_rules.yaml"),
+        use_database=True,
+        session_factory=sessionmaker(engine),
+    )
+    monkeypatch.setattr("riskagent.api.analysis._repo", lambda: repo)
+    client = TestClient(create_app())
+    runs = []
+    for index in range(7):
+        run = repo.create_draft(AnalysisRunCreate(company_name=f"Issuer {index}"))
+        run.events.append({"event_type": "test_event", "payload": {"text": "x" * 320_000}})
+        repo._save_run(run)
+        runs.append(run)
+
+    run = runs[0]
+    run.evidence = [
+        RunEvidence(
+            evidence_id=evidence_id,
+            finding_id="finding",
+            document_block_id=evidence_id,
+            document_id=document_id,
+            section_path="risk factors",
+            text="synthetic disclosure",
+            verifier_status="supported",
+        )
+        for evidence_id, document_id in (
+            ("citation_1", "filing"), ("citation_2", "filing"), ("citation_3", "independent")
+        )
+    ]
+    run.findings = [
+        RiskFinding(
+            finding_id=f"finding_{index}", dimension_code="FIN", rule_type="rule",
+            category="risk", title="synthetic finding", severity="medium", confidence=0.8,
+            trigger_condition="", evaluation_result="triggered", reasoning_summary="",
+            evidence_ids=evidence_ids,
+        )
+        for index, evidence_ids in enumerate(
+            (["citation_1", "citation_2", "unresolved"], ["citation_1", "citation_3"])
+        )
+    ]
+    repo._save_run(run)
+
+    response = client.get("/analysis-runs")
+    assert response.status_code == 200
+    assert len(response.json()) == 7
+    print(f"Seven synthetic runs, summary bytes: {len(response.content)}")
+    assert len(response.content) < 2_256_085 / 10
+    for row in response.json():
+        assert "events" not in row
+        has_evidence = row["run_id"] == run.run_id
+        assert row["evidence_count"] == (3 if has_evidence else 0)
+        assert row["corroborated_count"] == (1 if has_evidence else 0)
+        assert row["report_risk_level"] is None
+
+    detail = client.get(f"/analysis-runs/{runs[0].run_id}")
+    assert detail.status_code == 200
+    assert detail.json()["events"] == runs[0].events
+    legacy = client.get("/analysis-runs?include_events=true")
+    assert legacy.status_code == 200
+    assert len(response.content) < len(legacy.content) / 10
+    assert legacy.json()[-1]["events"] == runs[0].events
+
+    finished = runs[0]
+    finished.status = "completed"
+    finished.current_stage = "completed"
+    repo._save_run(finished)
+    stream = client.get(f"/analysis-runs/{finished.run_id}/stream?progress=true")
+    frames = [
+        json.loads(line.removeprefix("data: "))
+        for line in stream.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    assert [frame["type"] for frame in frames if "type" in frame] == ["progress", "done"]
+    assert frames[-2]["progress"]["status"] == "completed"
+    assert frames[-1]["run"]["events"] == finished.events

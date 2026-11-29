@@ -623,7 +623,7 @@ class HypothesisResearchModule:
         company_name: str,
         hypotheses: list[RiskHypothesis],
         budget: ResearchBudget,
-        data_cutoff_date: str,
+        data_cutoff_date: str | None,
     ) -> ResearchResult:
         usage = ResearchUsage(hypothesis_limit=budget.hypothesis_limit, search_limit=budget.search_limit)
         sources: list[SourceCard] = []

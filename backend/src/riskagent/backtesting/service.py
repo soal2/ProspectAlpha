@@ -558,6 +558,8 @@ class BacktestService:
             if getattr(item, "verification_status", None)
             in {"supported", "weakly_supported"}
         ]
+        if not findings:
+            raise ValueError("No assessed findings to score. Absence of findings does not indicate low risk.")
         industry = getattr(run, "industry_profile", None)
         text_signals = getattr(run, "text_signal_snapshot", None)
         from riskagent.research.core import research_ids_for_scoring

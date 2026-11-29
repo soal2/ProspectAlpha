@@ -99,3 +99,17 @@ def test_sparse_or_mixed_market_data_stays_missing() -> None:
     assert sparse["missing_is_not_low_risk"] is True
     assert mixed["status"] == "missing"
     assert mixed["currency_consistent"] is False
+
+
+def test_missing_cutoff_excludes_dated_and_undated_market_data() -> None:
+    window = extract_pre_ipo_market_window(
+        [
+            {"date": "2025-08-01", "close": 100, "currency": "HKD"},
+            {"date": None, "close": 110, "currency": "HKD"},
+        ],
+        data_cutoff_date=None,
+    )
+    assert window["data_cutoff_date"] is None
+    assert window["observations"] == 0
+    assert window["status"] == "missing"
+    assert window["trailing_return"] is None

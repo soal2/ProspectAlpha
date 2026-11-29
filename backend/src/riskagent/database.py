@@ -83,8 +83,13 @@ def init_db(database_url: str | None = None) -> None:
 def ensure_database_schema(active_engine) -> None:
     """Upgrade one engine through Alembic. Missing tables and columns are added."""
 
-    from riskagent.migrations import upgrade_database
+    from alembic.runtime.migration import MigrationContext
 
+    from riskagent.migrations import head_revision, upgrade_database
+
+    with active_engine.connect() as connection:
+        if MigrationContext.configure(connection).get_current_revision() == head_revision():
+            return
     upgrade_database(active_engine.url.render_as_string(hide_password=False))
 
 

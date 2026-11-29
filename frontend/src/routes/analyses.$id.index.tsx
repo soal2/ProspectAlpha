@@ -1,3 +1,4 @@
+import { eventDisplay, formatShanghaiTime, FROZEN_SCORE_MEANING } from "@/lib/analysis-display";
 import { createFileRoute, getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -20,7 +21,8 @@ import {
   getAnalysisProgress,
   getAnalysisRun,
   getTraceData,
-  getEvidenceFeed,
+  getEvidenceDetailItems,
+  getFrozenRiskScore,
   confirmIndustryProfile,
   startAnalysisRun,
   streamAnalysisRun,
@@ -30,7 +32,13 @@ import {
 } from "@/lib/data-service";
 import { isRetryableApiError } from "@/lib/api-error";
 import { evidenceLocationLabel, pdfPageNumber } from "@/lib/evidence-location";
-import { type Agent } from "@/lib/types";
+import { type Agent, type EvidenceDetailItem } from "@/lib/types";
+import {
+  evidenceRecordLegend,
+  frozenScoreDisplay,
+  materialProgressDisplay,
+  type FrozenRiskScore,
+} from "@/lib/analysis-credibility";
 import { PdfViewer } from "@/components/pdf-viewer";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -51,7 +59,7 @@ export const Route = createFileRoute("/analyses/$id/")({
       getAgents(),
       getAnalysisRun(params.id),
       getTraceData(params.id),
-      getEvidenceFeed(params.id),
+      getEvidenceDetailItems(params.id),
     ]);
     return { agents: agentsList, run, trace, evidenceFeed: feed };
   },
@@ -77,6 +85,7 @@ type EvidenceFeedItem = {
   snippet?: string | null;
   document_id?: string | null;
   bbox?: number[];
+  bboxCoordinateSpace?: EvidenceDetailItem["bboxCoordinateSpace"];
   scoreKind?: "retrieval" | "relevance" | "unavailable";
 };
 type Bubble = { who: string; kind: string; text: string; t: string };
@@ -97,7 +106,11 @@ const kindClass: Record<string, string> = {
 };
 
 const terminalStatuses = new Set(["completed", "failed"]);
-const pausedStatuses = new Set(["awaiting_industry_confirmation", "awaiting_expert_selection"]);
+const pausedStatuses = new Set([
+  "awaiting_industry_confirmation",
+  "awaiting_expert_selection",
+  "awaiting_human_review",
+]);
 
 function RealtimeStream() {
   const api = getRouteApi("/analyses/$id");
@@ -113,7 +126,7 @@ function RealtimeStream() {
     agents: Agent[];
     run: AnalysisRun;
     trace: TraceView;
-    evidenceFeed: EvidenceFeedItem[];
+    evidenceFeed: EvidenceDetailItem[];
   };
 
   const [run, setRun] = useState<AnalysisRun>(initialRun);
@@ -121,8 +134,10 @@ function RealtimeStream() {
   const [industryName, setIndustryName] = useState(initialRun.industry_profile?.name ?? "");
   const [confirmingIndustry, setConfirmingIndustry] = useState(false);
   const [trace, setTrace] = useState<TraceView>(initialTrace);
-  const [evidenceFeed, setEvidenceFeed] = useState<EvidenceFeedItem[]>(initialEvidenceFeed);
+  const [evidenceFeed, setEvidenceFeed] = useState<EvidenceDetailItem[]>(initialEvidenceFeed);
   const [liveEvents, setLiveEvents] = useState<AnalysisRunEvent[]>(initialRun.events ?? []);
+  const [score, setScore] = useState<FrozenRiskScore | null>();
+  const [scoreError, setScoreError] = useState(false);
   const [progressSnapshot, setProgressSnapshot] = useState<AnalysisProgress | null>(null);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
@@ -154,7 +169,7 @@ function RealtimeStream() {
     const [freshRun, freshTrace, freshEvidence] = await Promise.all([
       getAnalysisRun(id),
       getTraceData(id),
-      getEvidenceFeed(id),
+      getEvidenceDetailItems(id),
     ]);
     setRun(freshRun);
     setTrace(freshTrace);
@@ -176,6 +191,8 @@ function RealtimeStream() {
   useEffect(() => {
     let cancelled = false;
     let startPoll: ReturnType<typeof setInterval> | undefined;
+    const controller = new AbortController();
+    let retryTimer: number | undefined;
     async function boot() {
       await Promise.resolve();
       if (cancelled || startedRunRef.current === id) return;
@@ -186,7 +203,8 @@ function RealtimeStream() {
         startPoll = setInterval(() => {
           if (!cancelled) {
             void refreshTrace().catch((error: unknown) => {
-              if (!cancelled && isRetryableApiError(error)) setStreamError(error.message);
+              if (!cancelled && isRetryableApiError(error) && error instanceof Error)
+                setStreamError(error.message);
             });
           }
         }, 2000);
@@ -206,13 +224,12 @@ function RealtimeStream() {
 
       if (terminalStatuses.has(activeRun.status) || pausedStatuses.has(activeRun.status)) {
         await refreshTrace().catch((error: unknown) => {
-          if (!cancelled && isRetryableApiError(error)) setStreamError(error.message);
+          if (!cancelled && isRetryableApiError(error) && error instanceof Error)
+            setStreamError(error.message);
         });
         return;
       }
 
-      const controller = new AbortController();
-      let retryTimer: number | undefined;
       const connect = () => {
         streamAnalysisRun(
           id,
@@ -234,7 +251,22 @@ function RealtimeStream() {
             durableCursorRef.current = finalRun.events?.length ?? 0;
             void refreshTrace();
           },
-          { signal: controller.signal, after: durableCursorRef.current },
+          {
+            signal: controller.signal,
+            after: durableCursorRef.current,
+            onProgress: (next) => {
+              if (cancelled) return;
+              setStreamError(null);
+              setProgressSnapshot(next);
+              if (terminalStatuses.has(next.status) || pausedStatuses.has(next.status)) return;
+              setRun((current) => ({
+                ...current,
+                status: next.status,
+                current_stage: next.current_stage,
+                error_summary: next.error_summary ?? current.error_summary,
+              }));
+            },
+          },
         ).catch((err: unknown) => {
           if (err instanceof DOMException && err.name === "AbortError") return;
           if (cancelled) return;
@@ -243,20 +275,14 @@ function RealtimeStream() {
         });
       };
       connect();
-      return () => {
-        controller.abort();
-        if (retryTimer) window.clearTimeout(retryTimer);
-      };
     }
 
-    let cleanup: (() => void) | undefined;
-    boot().then((result) => {
-      cleanup = result;
-    });
+    void boot();
     return () => {
       cancelled = true;
       if (startPoll) clearInterval(startPoll);
-      cleanup?.();
+      controller.abort();
+      if (retryTimer) window.clearTimeout(retryTimer);
     };
     // run.status is intentionally not a dependency; the page should boot once per run id.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -264,34 +290,18 @@ function RealtimeStream() {
 
   useEffect(() => {
     let cancelled = false;
-    const refreshProgress = async () => {
-      try {
-        const next = await getAnalysisProgress(id);
-        if (!cancelled) {
-          setProgressSnapshot(next);
-          setRun((current) => ({
-            ...current,
-            status: next.status,
-            current_stage: next.current_stage,
-            error_summary: next.error_summary ?? current.error_summary,
-          }));
-        }
-      } catch (err) {
-        if (!cancelled) setStreamError(err instanceof Error ? err.message : "进度同步失败");
-      }
-    };
-    void refreshProgress();
-    if (terminalStatuses.has(run.status) || pausedStatuses.has(run.status)) {
-      return () => {
-        cancelled = true;
-      };
-    }
-    const interval = window.setInterval(() => void refreshProgress(), 1000);
+    // Active snapshots travel on SSE. Already stopped runs need only one read.
+    void getAnalysisProgress(id)
+      .then((next) => {
+        if (!cancelled) setProgressSnapshot((current) => current ?? next);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setStreamError(error instanceof Error ? error.message : "进度同步失败");
+      });
     return () => {
       cancelled = true;
-      window.clearInterval(interval);
     };
-  }, [id, run.status]);
+  }, [id]);
 
   useEffect(() => {
     if (run.status !== "completed" || completionPromptShownRef.current) return;
@@ -310,16 +320,33 @@ function RealtimeStream() {
       : moduleResultBubbles(run);
     return mergeBubbles(legacyReports, eventFlow);
   }, [liveEvents, run]);
-  const liveEvidenceFeed = useMemo(
-    () => mergeEvidenceFeed(evidenceFeed, liveEvents),
-    [evidenceFeed, liveEvents],
-  );
-  const formalEvidenceCount = liveEvidenceFeed.filter(
-    (item) => item.scoreKind === "relevance",
-  ).length;
-  const retrievalCandidateCount = liveEvidenceFeed.filter(
-    (item) => item.scoreKind === "retrieval",
-  ).length;
+  useEffect(() => {
+    if (run.status !== "completed") return;
+    let cancelled = false;
+    void getFrozenRiskScore(id).then(
+      (snapshot) => {
+        if (!cancelled) setScore(snapshot);
+      },
+      () => {
+        if (!cancelled) setScoreError(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [id, run.status]);
+
+  const scoreDisplay = score ? frozenScoreDisplay(score) : null;
+  const liveEvidenceFeed = useMemo(() => {
+    const records: EvidenceFeedItem[] = evidenceFeed.map((item) => ({
+      ...item,
+      source: "证据库",
+      title: item.section,
+      time: "",
+      document_id: item.documentId,
+    }));
+    return terminalStatuses.has(run.status) ? records : mergeEvidenceFeed(records, liveEvents);
+  }, [evidenceFeed, liveEvents, run.status]);
   const filteredLiveEvidence = liveEvidenceFeed.filter((item) =>
     `${displayAgentName(agentsList, item.source)} ${item.title} ${item.id} ${item.snippet ?? ""}`
       .toLowerCase()
@@ -352,12 +379,16 @@ function RealtimeStream() {
   const pdfProgress = progressSnapshot?.pdf;
   const indexProgress = progressSnapshot?.index;
   const collaborationAgents = progressSnapshot?.agents ?? [];
-  const pdfPercent = pdfProgress?.total_pages
-    ? Math.round((pdfProgress.parsed_pages / pdfProgress.total_pages) * 100)
-    : 0;
-  const indexPercent = indexProgress?.total_blocks
-    ? Math.round((indexProgress.indexed_blocks / indexProgress.total_blocks) * 100)
-    : 0;
+  const pdfDisplay = materialProgressDisplay(
+    pdfProgress?.status,
+    pdfProgress?.parsed_pages ?? 0,
+    pdfProgress?.total_pages ?? 0,
+  );
+  const indexDisplay = materialProgressDisplay(
+    indexProgress?.status,
+    indexProgress?.indexed_blocks ?? 0,
+    indexProgress?.total_blocks ?? 0,
+  );
 
   return (
     <div className="flex h-[calc(100vh-3.5rem)] min-h-[680px] flex-col bg-background">
@@ -378,7 +409,7 @@ function RealtimeStream() {
               {run.company_name || analysis.name} · IPO 上市风险审核
             </h1>
             <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
-              任务 {run.run_id} · {run.status} · 数据截止 {run.data_cutoff_date}
+              任务 {run.run_id} · {run.status} · 数据截止 {run.data_cutoff_date ?? "未知"}
             </p>
           </div>
         </div>
@@ -403,8 +434,7 @@ function RealtimeStream() {
             </span>
           )}
           <span className="inline-flex items-center gap-1">
-            <FileText className="size-3.5" /> {formalEvidenceCount} 条正式证据 ·{" "}
-            {retrievalCandidateCount} 条检索候选
+            <FileText className="size-3.5" /> {evidenceRecordLegend(evidenceFeed)}
           </span>
           <span className="inline-flex items-center gap-1">
             <Users className="size-3.5" /> {activeAgentCount || visibleAgents.length} 位专家
@@ -528,28 +558,58 @@ function RealtimeStream() {
             ))}
           </ol>
 
+          {run.status === "completed" && (
+            <section className="mt-8 rounded-lg border border-border bg-background p-3 text-xs">
+              <h2 className="font-semibold">冻结上市风险评分</h2>
+              {scoreDisplay && score ? (
+                <>
+                  <p className="mt-1 text-base font-semibold">{scoreDisplay.total}</p>
+                  <p className="text-muted-foreground">{FROZEN_SCORE_MEANING}</p>
+                  <p className="text-muted-foreground">{score.scorecard_version}</p>
+                  <ul className="mt-2 space-y-1">
+                    {scoreDisplay.components.map((component) => (
+                      <li key={component}>{component}</li>
+                    ))}
+                    {scoreDisplay.limitations.map((limit) => (
+                      <li key={limit}>{limit}</li>
+                    ))}
+                  </ul>
+                </>
+              ) : (
+                <p className="mt-1 text-muted-foreground">
+                  {scoreError
+                    ? "冻结评分读取失败"
+                    : score === null
+                      ? "暂无冻结评分"
+                      : "正在读取冻结评分"}
+                </p>
+              )}
+            </section>
+          )}
+
           <div className="mt-8 rounded-lg border border-border bg-background p-3">
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
               <FileText className="size-3.5" /> PDF 材料处理
             </div>
             <ProgressLine
               label="原文解析"
-              value={pdfPercent}
+              value={pdfDisplay.percent}
               detail={
                 pdfProgress
-                  ? `第 ${pdfProgress.parsed_pages} / ${pdfProgress.total_pages} 页 · ${pdfProgress.parsed_blocks} 个原文块`
-                  : "等待解析任务启动"
+                  ? `${pdfDisplay.status} · 摘录页 ${pdfProgress.parsed_pages} / ${pdfProgress.total_pages} · ${pdfProgress.parsed_blocks} 个原文块`
+                  : pdfDisplay.status
               }
               failed={pdfProgress?.status === "failed"}
             />
             <ProgressLine
               label="材料索引"
-              value={indexPercent}
+              value={indexDisplay.percent}
               detail={
                 indexProgress
-                  ? `${indexProgress.indexed_blocks} / ${indexProgress.total_blocks} 个原文块`
-                  : "等待原文解析完成"
+                  ? `${indexDisplay.status} · ${indexProgress.indexed_blocks} / ${indexProgress.total_blocks || "未知"} 个原文块（已索引 / 总计）`
+                  : indexDisplay.status
               }
+              failed={indexProgress?.status === "failed"}
             />
             {pdfProgress?.error ? (
               <p className="mt-2 text-[11px] leading-relaxed text-destructive">
@@ -644,7 +704,7 @@ function RealtimeStream() {
         <aside className="overflow-y-auto border-l border-border bg-card/50 px-5 py-6 max-lg:hidden">
           <div className="flex items-center justify-between text-xs font-medium">
             <span className="flex items-center gap-2">
-              <Database className="size-3.5 text-primary" /> 原文与证据（实时）
+              <Database className="size-3.5 text-primary" /> 原文与证据（含进行中的检索事件）
             </span>
             <span className="tabular text-muted-foreground">{filteredLiveEvidence.length}</span>
           </div>
@@ -722,6 +782,7 @@ function RealtimeStream() {
                   page: viewerEvidence.page,
                   bbox: viewerEvidence.bbox,
                   label: viewerEvidence.title,
+                  coordinateSpace: viewerEvidence.bboxCoordinateSpace,
                 }
               : null
           }
@@ -926,7 +987,7 @@ function mergeEvidenceFeed(
         source: event.actor_name,
         title: event.title.replace("发现证据：", ""),
         conf: Number(payload.relevance_score ?? payload.retrieval_score ?? Number.NaN),
-        time: event.created_at ? formatClock(event.created_at) : "近实时",
+        time: event.created_at ? formatShanghaiTime(event.created_at) : "近实时",
         ...locationFields(payload),
         snippet: event.summary,
         document_id: payload.document_id ? String(payload.document_id) : null,
@@ -947,7 +1008,7 @@ function mergeEvidenceFeed(
           source: event.actor_name,
           title: `候选原文：${String(chunk.section_path ?? "招股书")}`,
           conf: Number(chunk.retrieval_score ?? Number.NaN),
-          time: event.created_at ? formatClock(event.created_at) : "近实时",
+          time: event.created_at ? formatShanghaiTime(event.created_at) : "近实时",
           ...locationFields(chunk),
           snippet: String(chunk.text ?? ""),
           document_id: chunk.document_id ? String(chunk.document_id) : null,
@@ -957,15 +1018,9 @@ function mergeEvidenceFeed(
     });
   });
   const byId = new Map<string, EvidenceFeedItem>();
-  [...candidatesFromEvents, ...seed, ...admittedFromEvents].forEach((item) => {
-    const locationKey = [item.document_id ?? "", item.page ?? "", item.bbox?.join(",") ?? ""].join(
-      ":",
-    );
-    byId.set(locationKey || item.id, {
-      ...item,
-      scoreKind: item.scoreKind ?? "relevance",
-    });
-  });
+  for (const item of [...candidatesFromEvents, ...admittedFromEvents, ...seed]) {
+    byId.set(item.id, item);
+  }
   return [...byId.values()];
 }
 
@@ -998,16 +1053,8 @@ function locationFields(payload: Record<string, unknown>) {
   };
 }
 
-function formatClock(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value.match(/T(\d{2}:\d{2}:\d{2})/)?.[1] ?? value;
-  }
-  const hkt = new Date(date.getTime() + 8 * 60 * 60 * 1000);
-  return hkt.toISOString().slice(11, 19);
-}
-
-function eventToBubble(event: AnalysisRunEvent, runCreatedAt: string, index: number): Bubble {
+function eventToBubble(rawEvent: AnalysisRunEvent, runCreatedAt: string, index: number): Bubble {
+  const event = eventDisplay(rawEvent);
   const modelMeta = event.model
     ? `（${event.model}${event.duration_ms ? ` · ${event.duration_ms}ms` : ""}）`
     : "";

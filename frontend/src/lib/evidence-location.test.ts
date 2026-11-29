@@ -28,7 +28,7 @@ describe("evidence location", () => {
       table_column: "2",
       table_unit: null,
     });
-    expect(label).toBe("P.12、P.13 · 表头 年份 收入 · 行 营业收入 · 列 2");
+    expect(label).toBe("摘录页 P.12、P.13 · 表头 年份 收入 · 行 营业收入 · 列 2");
     expect(label).not.toContain("单位");
   });
 
@@ -46,6 +46,6 @@ describe("evidence location", () => {
 
   test("a real PDF page is not rewritten", () => {
     expect(pdfPageNumber(7, "pdf_page")).toBe(7);
-    expect(evidenceLocationLabel({ locator_kind: "pdf_page", page_number: 7 })).toBe("P.7");
+    expect(evidenceLocationLabel({ locator_kind: "pdf_page", page_number: 7 })).toBe("摘录页 P.7");
   });
 });

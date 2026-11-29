@@ -178,6 +178,11 @@ class HiddenFirstScorecard:
         )
         total = round(sum(contributions.values()), 2)
         limitations = [EXT_ABSENT_LIMITATION] if contributions["EXT"] == 0 else []
+        limitations.extend(
+            f"{bucket}（{COMPONENT_LABELS[bucket]}）没有可计分因子；贡献为 0 分不代表低风险。"
+            for bucket in ("D1", "D2", "D3")
+            if not raw[bucket]
+        )
         breakdown = {
             **contributions,
             "baseline_d1": baseline_d1,

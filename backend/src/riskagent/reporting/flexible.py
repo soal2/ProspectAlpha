@@ -2,10 +2,32 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from riskagent.provenance import format_evidence_location
 from riskagent.research.core import is_pre_cutoff_evidence
+
+
+REPORT_SYNTHESIS_FALLBACK = "报告叙事模型未成功生成可用结果，已采用证据门禁记录确定性合成。"
+EVIDENCE_DISCLAIMER = "supported 与 weakly_supported 是系统证据门禁状态。判断仍需独立核实，不构成事实认证。"
+
+
+def report_evidence_note(run: Any) -> str:
+    counts = Counter(item.verification_status for item in run.findings)
+    review = sum(
+        item.requires_human_review or item.verification_status == "needs_human_review"
+        for item in run.findings
+    )
+    fallback = any(
+        event.get("event_type") == "report_synthesis_fallback" for event in getattr(run, "events", ())
+    )
+    return (
+        (REPORT_SYNTHESIS_FALLBACK if fallback else "")
+        + f"风险判断共 {len(run.findings)} 条，其中 supported（支持）{counts['supported']} 条，"
+        f"weakly_supported（弱支持）{counts['weakly_supported']} 条，"
+        f"待人工复核 {review} 条（可与证据门禁状态重叠）。{EVIDENCE_DISCLAIMER}"
+    )
 
 
 def build_report_document(run: Any, integrated: Any) -> dict[str, Any]:
@@ -136,7 +158,7 @@ def build_report_document(run: Any, integrated: Any) -> dict[str, Any]:
         )
     )
     return {
-        "summary": integrated.executive_summary,
+        "summary": f"{report_evidence_note(run)}\n\n{integrated.executive_summary}",
         "themes": themes,
         "exploratory_findings": exploratory,
         "counterevidence": counterevidence,

@@ -1,3 +1,4 @@
+import { sidebarCount } from "@/lib/workspace-status";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Home,
@@ -53,7 +54,18 @@ export function AppSidebar() {
   const [sessionTime, setSessionTime] = useState("");
 
   useEffect(() => {
-    getDashboardStats().then(setStats);
+    let cancelled = false;
+    void getDashboardStats().then(
+      (loaded) => {
+        if (!cancelled) setStats(loaded);
+      },
+      () => {
+        if (!cancelled) setStats(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -156,13 +168,13 @@ export function AppSidebar() {
             <div className="mt-2 flex items-baseline justify-between">
               <span className="text-xs text-sidebar-foreground/60">Analyses</span>
               <span className="tabular text-sm text-sidebar-foreground">
-                {stats?.totalAnalyses ?? 0}
+                {sidebarCount(stats?.totalAnalyses)}
               </span>
             </div>
             <div className="mt-1 flex items-baseline justify-between">
               <span className="text-xs text-sidebar-foreground/60">Evidence</span>
               <span className="tabular text-sm text-sidebar-foreground">
-                {stats?.evidenceCount.toLocaleString() ?? "0"}
+                {sidebarCount(stats?.evidenceCount)}
               </span>
             </div>
             <div className="mt-3 h-px bg-white/10" />

@@ -1,17 +1,9 @@
+import { formatShanghaiTime } from "@/lib/analysis-display";
 import { createFileRoute } from "@tanstack/react-router";
-import {
-  Target,
-  Database,
-  Sparkles,
-  ShieldCheck,
-  Clock,
-  Zap,
-  Layers,
-  Activity,
-} from "lucide-react";
+import { Target, Database, Sparkles, ShieldCheck, Clock, Zap, Activity } from "lucide-react";
 import { useState, useEffect } from "react";
-import { getAnalyses, getDashboardStats } from "@/lib/data-service";
-import { type AnalysisSummary } from "@/lib/types";
+import { getMonitorData } from "@/lib/data-service";
+import { type AnalysisSummary, type DashboardStats } from "@/lib/types";
 import { RiskBadge } from "@/components/risk-badge";
 
 export const Route = createFileRoute("/monitor")({
@@ -29,27 +21,21 @@ export const Route = createFileRoute("/monitor")({
 
 function MonitorPage() {
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
-  const [stats, setStats] = useState<{
-    totalAnalyses: number;
-    evidenceCount: number;
-    conclusions: number;
-    crossValidationRate: number;
-    hoursSaved: number;
-    efficiency: number;
-    avgSources: number;
-    tokenK: number;
-  } | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([getAnalyses(), getDashboardStats()]).then(([a, s]) => {
-      if (!cancelled) {
-        setAnalyses(a);
-        setStats(s);
-        setLoading(false);
-      }
-    });
+    getMonitorData()
+      .then(({ analyses, stats }) => {
+        if (!cancelled) {
+          setAnalyses(analyses);
+          setStats(stats);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -61,32 +47,39 @@ function MonitorPage() {
         把每一次招股书分析沉淀为可复用的风险记忆 —— 覆盖广度、证据厚度、链路可信度与持续追踪
       </p>
 
+      {loadFailed && (
+        <p role="alert" className="mt-4 text-sm text-destructive">
+          监控数据加载失败
+        </p>
+      )}
       <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {stats && (
           <>
             <KpiCard
               icon={Target}
               label="覆盖公司"
-              value={stats.totalAnalyses}
-              caption="已沉淀分析的港股 IPO 标的"
+              value={stats.coveredIssuers}
+              caption="按去重名称统计；排除草稿及占位名，天岳先进与全称合并"
             />
             <KpiCard
               icon={Database}
               label="证据沉淀"
               value={stats.evidenceCount}
-              caption={`累计联网取证 · 平均每篇报告 ${(stats.evidenceCount / stats.totalAnalyses).toFixed(1)} 条`}
+              caption={`累计联网取证 ${stats.externalEvidenceCount} 条（每项任务内按成功获取且有内容记录的网址去重） · 平均每篇报告 ${stats.evidencePerReport === null ? "暂无报告" : `${stats.evidencePerReport.toFixed(1)} 条`}`}
             />
             <KpiCard
               icon={Sparkles}
               label="产出结论"
               value={stats.conclusions}
-              caption="全部报告输出的风险结论总数"
+              caption="分析任务中的结论总数"
             />
             <KpiCard
               icon={ShieldCheck}
               label="交叉验证率"
-              value={`${stats.crossValidationRate}%`}
-              caption="≥2 个独立来源相互印证的结论占比"
+              value={
+                stats.crossValidationRate === null ? "暂无结论" : `${stats.crossValidationRate}%`
+              }
+              caption="≥2 个独立来源相互印证的结论占比。以引用对应的来源文档 ID 区分，同一文档多处引用只计一次；分母为全部结论。当前来源记录无法识别跨文档转载。"
             />
           </>
         )}
@@ -97,31 +90,15 @@ function MonitorPage() {
           <Activity className="size-4 text-primary" />
           <h2 className="font-serif text-lg font-semibold">业务闭环价值</h2>
           <span className="text-xs text-muted-foreground">
-            相比传统人工招股书风控的真实可量化提升 · 公式透明可解释
+            目前缺少配对的人工和系统工时，以及完整的模型用量记录。
           </span>
         </div>
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {stats && (
             <>
-              <ValueTile
-                icon={Clock}
-                value={`${stats.hoursSaved}`}
-                unit="小时"
-                label="累计节省人力"
-              />
-              <ValueTile icon={Zap} value={`${stats.efficiency}`} unit="×" label="平均效率提升" />
-              <ValueTile
-                icon={Layers}
-                value={`${stats.avgSources}`}
-                unit="×"
-                label="平均信源覆盖"
-              />
-              <ValueTile
-                icon={Sparkles}
-                value={`${stats.tokenK}`}
-                unit="K"
-                label="累计 Token 算力"
-              />
+              <ValueTile icon={Clock} value="暂无数据" unit="" label="累计节省人力" />
+              <ValueTile icon={Zap} value="暂无数据" unit="" label="平均效率提升" />
+              <ValueTile icon={Sparkles} value="暂无数据" unit="" label="累计模型 Token" />
             </>
           )}
         </div>
@@ -130,7 +107,7 @@ function MonitorPage() {
       <section className="mt-8 rounded-2xl border border-border bg-card p-6">
         <h2 className="font-serif text-lg font-semibold">每次分析概览</h2>
         <p className="mt-1 text-xs text-muted-foreground">
-          每份报告的关键数据 · 一键查看报告与决策链路日志
+          每项分析任务单独列出，保留任务记录中的公司名称（含别名和占位名），并展示证据、风险评级与专家参与情况。
         </p>
         <div className="mt-4 overflow-hidden rounded-xl border border-border">
           <table className="w-full text-sm">
@@ -160,7 +137,7 @@ function MonitorPage() {
                   <td className="px-4 py-2.5 text-right tabular">{a.highConfidence}</td>
                   <td className="px-4 py-2.5 text-right tabular">{a.experts}</td>
                   <td className="px-4 py-2.5 text-right text-xs text-muted-foreground tabular">
-                    {a.createdAt}
+                    {formatShanghaiTime(a.createdAt)}
                   </td>
                 </tr>
               ))}

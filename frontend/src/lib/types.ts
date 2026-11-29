@@ -15,12 +15,14 @@ export function normalizeRiskLevel(level: string): RiskLevel {
 }
 
 export interface AnalysisSummary {
+  status: string;
+  hasReport: boolean;
   id: string;
   code: string;
   name: string;
   industry: string;
   listingDate: string;
-  offerPrice: number;
+  offerPrice: number | null;
   offerSize: string;
   riskLevel: RiskLevel;
   evidenceCount: number;
@@ -150,11 +152,10 @@ export interface DashboardStats {
   totalAnalyses: number;
   evidenceCount: number;
   conclusions: number;
-  crossValidationRate: number;
-  hoursSaved: number;
-  efficiency: number;
-  avgSources: number;
-  tokenK: number;
+  crossValidationRate: number | null;
+  coveredIssuers: number;
+  externalEvidenceCount: number;
+  evidencePerReport: number | null;
 }
 
 export interface HomepageExample {
@@ -164,9 +165,12 @@ export interface HomepageExample {
 }
 
 export interface ReportData {
+  narrative: string;
+  qa: string;
   id: string;
   riskLevel: RiskLevel;
   markdown: string;
+  renderingNote: string | null;
   reviewStatus: string;
   createdAt: string;
   themes: Record<string, unknown>[];
@@ -243,6 +247,7 @@ export interface TraceData {
 
 export interface EvidenceDetailItem {
   id: string;
+  verifierStatus: string;
   section: string;
   page: number | null;
   location: string;

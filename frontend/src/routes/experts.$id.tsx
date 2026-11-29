@@ -63,10 +63,8 @@ function ExpertDetailPage() {
             ))}
           </div>
           <div className="mt-6 grid grid-cols-2 gap-3 border-t border-border pt-4 text-xs">
-            <Stat label="总调用次数" value={agent.callCount.toString()} />
-            <Stat label="平均 tokens" value={agent.avgTokens.toString()} />
-            <Stat label="近 30 天" value="+18%" />
-            <Stat label="平均耗时" value="2.4s" />
+            <Stat label="调用次数（种子数据）" value={agent.callCount.toString()} />
+            <Stat label="平均 Token（种子数据）" value={agent.avgTokens.toString()} />
           </div>
         </div>
 
@@ -85,7 +83,7 @@ function ExpertDetailPage() {
 
           <section className="rounded-2xl border border-border bg-card p-6">
             <h2 className="flex items-center gap-2 font-serif text-lg font-semibold">
-              <FileText className="size-4 text-primary" /> 近期参与的任务
+              <FileText className="size-4 text-primary" /> 任务样例
             </h2>
             <div className="mt-3 divide-y divide-border">
               {[
@@ -93,21 +91,13 @@ function ExpertDetailPage() {
                 "京东健康 · 客户集中度",
                 "蚂蚁集团 · 监管合规扫描",
                 "理想汽车 · 估值定价博弈",
-              ].map((t, i) => (
-                <Link
-                  key={t}
-                  to="/analyses/$id/trace"
-                  params={{ id: "ana_03750" }}
-                  className="flex items-center justify-between py-3 text-sm hover:text-primary"
-                >
+              ].map((t) => (
+                <div key={t} className="flex items-center justify-between py-3 text-sm">
                   <span className="flex items-center gap-2">
                     <GitBranch className="size-3.5 text-muted-foreground" />
                     {t}
                   </span>
-                  <span className="text-xs text-muted-foreground tabular">
-                    06-{24 - i} 14:0{i}
-                  </span>
-                </Link>
+                </div>
               ))}
             </div>
           </section>

@@ -271,3 +271,37 @@ def test_debate_removal_syncs_module_results_and_evidence(
     for module in run.module_results:
         assert "f1" not in set(map(str, module.get("finding_ids", [])))
         assert "ev-f1" not in set(map(str, module.get("evidence_ids", [])))
+
+
+def test_malformed_narrative_falls_back_without_another_model_call(
+    tmp_path, analysis_repo_factory, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from riskagent.agents import orchestrator
+    from riskagent.providers.llm import LLMClient
+
+    calls = []
+
+    async def create(**kwargs):
+        calls.append(kwargs["response_format"])
+        return SimpleNamespace(choices=[
+            SimpleNamespace(message=SimpleNamespace(content="Here is the report: {unfinished"))
+        ])
+
+    client = object.__new__(LLMClient)
+    client.model = "replay"
+    client.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(orchestrator, "get_default_llm_client", lambda: client)
+    repo = _repository(tmp_path, analysis_repo_factory, report_provider=orchestrator.synthesize_report)
+
+    run = repo.create_and_run(_pipeline_payload())
+
+    assert run.status == "completed"
+    assert calls == [{"type": "json_object"}]
+    fallback = next(event for event in run.events if event["event_type"] == "report_synthesis_fallback")
+    assert "LLMParseError" in fallback["summary"]
+    assert "确定性合成" in run.report.markdown
+    assert "supported" in run.report.summary
+    assert "weakly_supported" in run.report.summary
+    assert "独立核实" in run.report.html

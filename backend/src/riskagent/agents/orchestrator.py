@@ -836,7 +836,7 @@ def _enrich_findings_with_matrix(findings: list[dict[str, Any]]) -> list[dict[st
 async def synthesize_report(
     *,
     company_name: str,
-    data_cutoff_date: str,
+    data_cutoff_date: str | None,
     module_results: list[dict[str, Any]],
     verified_findings: list[dict[str, Any]],
     evidence_index: list[dict[str, Any]],
@@ -1019,7 +1019,8 @@ REPORT_SYSTEM_PROMPT = (
     "并查表得到 matrix_risk_level。请在评估 overall_risk_level 时参考 matrix_assessment.matrix_risk_level，"
     "将其与已核验证据覆盖情况综合判断最终风险等级。"
     "\n"
-    "只输出 JSON："
+    "按 verification_status 区分 supported 和 weakly_supported，保留 requires_human_review 标明的复核事项。证据门禁状态不代表独立核实。"
+    "只输出一个 JSON 对象，不加代码围栏或其他文字："
     '{"title":str,"executive_summary":str,"overall_risk_level":"very_low"|"low"|"medium"|"high"|"very_high",'
     '"sections":[{"module_id":str,"title":str,"analysis":str,"finding_ids":[str],"evidence_ids":[str]}],'
     '"risk_themes":[{"title":str,"conclusion":str,"analysis":str,"investment_impact":str,'
@@ -1037,7 +1038,7 @@ REPORT_SYSTEM_PROMPT = (
 def _report_messages(
     *,
     company_name: str,
-    data_cutoff_date: str,
+    data_cutoff_date: str | None,
     module_results: list[dict[str, Any]],
     verified_findings: list[dict[str, Any]],
     evidence_index: list[dict[str, Any]],

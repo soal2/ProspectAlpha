@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { Search, FileText } from "lucide-react";
 import { useMemo, useState } from "react";
+import { evidenceRecordLegend } from "@/lib/analysis-credibility";
 import { getEvidenceDetailItems } from "@/lib/data-service";
 import { PdfViewer } from "@/components/pdf-viewer";
 import type { EvidenceDetailItem } from "@/lib/types";
@@ -28,8 +29,6 @@ function AnalysisEvidence() {
     }
     return counts;
   }, [items]);
-  const formalCount = items.filter((item) => item.scoreKind === "relevance").length;
-  const candidateCount = items.filter((item) => item.scoreKind === "retrieval").length;
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
@@ -48,7 +47,7 @@ function AnalysisEvidence() {
       <aside className="overflow-y-auto border-r border-border bg-card/40 p-5">
         <h3 className="font-serif text-base font-semibold">本分析证据</h3>
         <p className="mt-1 text-xs text-muted-foreground">
-          {formalCount} 条正式证据 · {candidateCount} 条检索候选 · {sectionCounts.size} 个章节
+          {evidenceRecordLegend(items)} · {sectionCounts.size} 个章节
         </p>
         <div className="relative mt-4">
           <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />

@@ -10,7 +10,7 @@ export const Route = createFileRoute("/experts")({
       { title: "Agent 专家公会 · ProspectAlpha IPO RiskAgent" },
       {
         name: "description",
-        content: "12 位 IPO 风险分析专家 · 三层协作架构 · 决策 / 策略 / 执行",
+        content: "IPO 风险分析专家 · 三层协作架构 · 决策 / 策略 / 执行",
       },
     ],
   }),
@@ -79,7 +79,8 @@ function ExpertsIndexPage() {
     <div className="px-6 py-8 sm:px-10">
       <h1 className="font-serif text-3xl font-semibold">Agent 专家公会</h1>
       <p className="mt-1 text-sm text-muted-foreground">
-        12 位 IPO 风险分析专家 · 三层协作架构 · 决策 / 策略 / 执行
+        {loading ? "IPO 风险分析专家" : `${agents.length} 位 IPO 风险分析专家`} · 三层协作架构 ·
+        决策 / 策略 / 执行
       </p>
 
       <div className="mt-6 flex flex-wrap items-center gap-3">
@@ -140,7 +141,7 @@ function ExpertsIndexPage() {
               {a.desc}
             </p>
             <div className="mt-4 flex items-center justify-between border-t border-border pt-3 text-[11px] text-muted-foreground">
-              <span className="tabular">{a.callCount} 次调用</span>
+              <span className="tabular">种子数据：{a.callCount} 次调用</span>
               <span className="tabular">均 {a.avgTokens} tok</span>
             </div>
           </Link>

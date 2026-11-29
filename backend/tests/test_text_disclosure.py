@@ -1,4 +1,8 @@
 import asyncio
+import json
+from pathlib import Path
+
+import pytest
 from dataclasses import dataclass
 
 from riskagent.hidden_risk import (
@@ -104,3 +108,25 @@ def test_ai_industry_profile_rejects_unowned_anchors_and_keeps_pages():
     assert profile.source == "prospectus_ai"
     assert profile.evidence_ids == ["block_risk"]
     assert profile.evidence_pages == [35]
+
+
+def test_fallback_leaves_saved_02631_excerpt_unclassified():
+    blocks_path = Path(
+        "/workspace/ProspectAlpha-ipo-run-20261123/notes/artifacts/"
+        "02631-excerpt-20261123/blocks.json"
+    )
+    if not blocks_path.is_file():
+        pytest.skip("Saved local 02631 MinerU blocks are unavailable")
+    rows = json.loads(blocks_path.read_text(encoding="utf-8"))
+    blocks = [Block(**{key: row[key] for key in Block.__annotations__}) for row in rows]
+    profile = infer_industry_profile(blocks)
+    assert profile.code == "OTHER"
+    assert profile.source == "deterministic_fallback"
+    assert "需由用户确认" in profile.rationale
+    assert profile.evidence_ids
+    assert profile.evidence_pages
+
+
+@pytest.mark.parametrize("text", ["交付 租金 证券 " * 20, "物业开发 房地产 资产管理 金融服务"])
+def test_fallback_leaves_generic_or_tied_matches_unclassified(text):
+    assert infer_industry_profile([Block("b", 1, "业务", text)]).code == "OTHER"

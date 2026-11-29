@@ -13,7 +13,7 @@ import uuid
 from datetime import date, datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Iterable, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -45,12 +45,13 @@ from riskagent.hidden_risk import (
     infer_industry_profile_with_ai,
 )
 from riskagent.documents import (
+    DocumentAsset,
     DocumentBlock as ParsedDocumentBlock,
     DocumentRepository,
     PROSPECTUS_SECTION_MARKERS,
     get_default_document_repository,
 )
-from riskagent.risk_rules import RiskRuleRepository, get_default_repository
+from riskagent.risk_rules import RiskRule, RiskRuleRepository, get_default_repository
 from riskagent.skills.risk_extract import RuleEvaluation
 from riskagent.skills.risk_skill_registry import (
     skill_for_rule,
@@ -60,7 +61,7 @@ from riskagent.seed_data import AGENT_SPECS
 from riskagent.seed_data import AGENT_EXPERTS
 from riskagent.skill_docs import get_skill_catalog
 from riskagent.skill_runtime import ResearchArtifact, normalize_stock_code
-from riskagent.models import AnalysisRunRow, EvidenceLibraryRow, ReportLibraryRow
+from riskagent.models import AnalysisRunRow, EvidenceLibraryRow, ReportLibraryRow, RiskScoreSnapshotRow
 from riskagent.retrieval import ChunkSearchResult, PostgresChunkIndexer, prospectus_hybrid_search
 from riskagent.retrieval.query_planner import (
     build_rule_search_queries,
@@ -72,6 +73,7 @@ from riskagent.reporting import (
     render_risk_report_html,
 )
 from riskagent.providers.llm import get_default_llm_client
+from riskagent.reporting.flexible import REPORT_SYNTHESIS_FALLBACK, report_evidence_note
 from riskagent.provenance import (
     LEGACY_TEXT_PARSER_VERSION,
     TEXT_OFFSET_PARSER_VERSION,
@@ -366,6 +368,7 @@ class ReportDraft(BaseModel):
     counterevidence: list[dict[str, Any]] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
     evidence_index: list[dict[str, Any]] = Field(default_factory=list)
+    rendering_note: str | None = None
 
 
 class TraceStage(BaseModel):
@@ -446,7 +449,7 @@ class AnalysisRun(BaseModel):
     error_summary: str | None = None
     created_at: str
     completed_at: str | None = None
-    data_cutoff_date: str
+    data_cutoff_date: str | None = None
     rule_snapshot: dict[str, Any]
     analysis_config: dict[str, Any] = Field(default_factory=dict)
     skill_snapshot: dict[str, Any] = Field(default_factory=dict)
@@ -481,6 +484,28 @@ class AnalysisRun(BaseModel):
     report: ReportDraft | None = Field(default=None, exclude=True)
     events: list[dict[str, Any]] = Field(default_factory=list)
     input_payload: AnalysisRunCreate | None = Field(default=None, exclude=True)
+
+class AnalysisListFinding(BaseModel):
+    finding_id: str
+    category: str
+    confidence: float
+    severity: str
+    verification_status: str
+    requires_human_review: bool
+
+
+class AnalysisRunSummary(BaseModel):
+    run_id: str
+    company_name: str
+    status: str
+    created_at: str
+    findings: list[AnalysisListFinding]
+    evidence_count: int
+    corroborated_count: int
+    external_evidence_count: int
+    report_risk_level: ReportRiskLevel | None
+    expert_count: int
+
 
 class AnalysisRunRepository:
     def __init__(
@@ -552,7 +577,7 @@ class AnalysisRunRepository:
             status=status,
             current_stage=status,
             created_at=now,
-            data_cutoff_date=payload.data_cutoff_date or date.today().isoformat(),
+            data_cutoff_date=payload.data_cutoff_date,
             rule_snapshot=_compact_rule_snapshot(rule_snapshot),
             analysis_config=_analysis_config(payload, self.agent_supervisor.agent_options()),
             skill_snapshot=get_skill_catalog().to_run_snapshot(),
@@ -612,6 +637,8 @@ class AnalysisRunRepository:
         run.understood = _understood(patched)
         run.blocking_questions = questions
         run.events.append(_event("stage_completed", "analysis_run", "输入已更新", "已重新执行信息完整性检查。"))
+        if "data_cutoff_date" in patch.model_fields_set:
+            run.data_cutoff_date = patched.data_cutoff_date
         run.input_payload = patched
         self._save_run(run)
         return run
@@ -790,6 +817,7 @@ class AnalysisRunRepository:
                     stage_key="report_generation",
                     action_label="评分冻结",
                     payload={
+                        "score_id": result["score_id"],
                         "score": result["score"],
                         "risk_level": result["risk_level"],
                         "scorecard_version": result["scorecard_version"],
@@ -883,6 +911,41 @@ class AnalysisRunRepository:
                 return [AnalysisRun.model_validate(row.payload) for row in rows]
         return [AnalysisRun.model_validate(item) for item in self._load_all().values()]
 
+    def list_summaries(self) -> list[AnalysisRunSummary]:
+        return [self._summarize_run(run) for run in self.list_runs()]
+
+    def _summarize_run(self, run: AnalysisRun) -> AnalysisRunSummary:
+        evidence = self._evidence_for_run(run)
+        source_by_evidence = {
+            item.evidence_id: item.document_id for item in evidence if item.document_id
+        }
+        corroborated_count = sum(
+            len({source_by_evidence[key] for key in finding.evidence_ids if key in source_by_evidence}) >= 2
+            for finding in run.findings
+        )
+        return AnalysisRunSummary(
+            run_id=run.run_id,
+            company_name=run.company_name,
+            status=run.status,
+            created_at=run.created_at,
+            findings=[
+                AnalysisListFinding.model_validate(finding, from_attributes=True)
+                for finding in run.findings
+            ],
+            evidence_count=len(evidence),
+            corroborated_count=corroborated_count,
+            external_evidence_count=len({
+                source.url for source in run.research_sources
+                if source.accessible and source.content_hash and source.url.startswith(("http://", "https://"))
+            }),
+            report_risk_level=run.report.overall_risk_level if run.report else None,
+            expert_count=(
+                len(run.strategy_plan.get("assignments") or [])
+                or len(run.team_state)
+                or len({finding.agent_name for finding in run.findings})
+            ),
+        )
+
     def delete_run(self, run_id: str) -> None:
         """Delete a saved analysis and its derived report/evidence records.
 
@@ -941,7 +1004,9 @@ class AnalysisRunRepository:
         return self.get(run_id).events[after:]
 
     def evidence(self, run_id: str) -> list[RunEvidence]:
-        run = self.get(run_id)
+        return self._evidence_for_run(self.get(run_id))
+
+    def _evidence_for_run(self, run: AnalysisRun) -> list[RunEvidence]:
         primary = (
             list(run.evidence)
             if run.evidence
@@ -1180,17 +1245,65 @@ class AnalysisRunRepository:
         return recovered
 
     def report(self, run_id: str) -> ReportDraft:
-        report = self.get(run_id).report
-        if report is None:
+        run = self.get(run_id)
+        if run.report is None:
             raise KeyError("report")
-        return report
+        return run.report.model_copy(update={"rendering_note": report_evidence_note(run)})
 
     def trace(self, run_id: str) -> AnalysisTrace:
         run = self.get(run_id)
         return _build_trace_view(run)
 
     def progress(self, run_id: str) -> AnalysisProgress:
-        return _build_analysis_progress(self.get(run_id))
+        return self.progress_for_run(self.get(run_id))
+
+    def progress_for_run(self, run: AnalysisRun) -> AnalysisProgress:
+        document_id = _payload_from_run(run).document_id
+        document = None
+        if document_id:
+            try:
+                document = self.document_repository.get(document_id)
+            except KeyError:
+                pass
+        return _build_analysis_progress(run, document)
+
+    def frozen_risk_score(self, run_id: str) -> dict[str, Any]:
+        run = self.get(run_id)
+        if run.status != "completed":
+            raise KeyError(run_id)
+        frozen = next(
+            (
+                event.get("payload") or {}
+                for event in reversed(run.events)
+                if event.get("event_type") == "risk_score_frozen"
+            ),
+            {},
+        )
+        query = select(RiskScoreSnapshotRow).where(RiskScoreSnapshotRow.run_id == run_id)
+        if frozen.get("score_id"):
+            query = query.where(RiskScoreSnapshotRow.score_id == frozen["score_id"])
+        elif frozen:
+            query = query.where(
+                RiskScoreSnapshotRow.total_score == frozen.get("score"),
+                RiskScoreSnapshotRow.scorecard_version == frozen.get("scorecard_version"),
+                RiskScoreSnapshotRow.risk_level == frozen.get("risk_level"),
+            )
+        with self.session_factory() as session:
+            row = session.scalar(
+                query.order_by(RiskScoreSnapshotRow.created_at.desc(), RiskScoreSnapshotRow.score_id).limit(1)
+            )
+            if row is not None:
+                return {
+                    "score_id": row.score_id,
+                    "score": row.total_score,
+                    "risk_level": row.risk_level,
+                    "scorecard_version": row.scorecard_version,
+                    "breakdown": row.breakdown,
+                    "limitations": row.limitations,
+                }
+        if frozen.get("score") is not None:
+            return frozen
+        raise KeyError(run_id)
 
     def append_event(self, run_id: str, event: dict[str, Any]) -> AnalysisRun:
         """Append one durable event without replacing worker-written events."""
@@ -1934,7 +2047,7 @@ class AnalysisRunRepository:
             synthesis_error: Exception | None = None
             if not admitted_findings:
                 integrated = _empty_verified_report(run, sanitized_module_results)
-            for attempt in range(2 if admitted_findings else 0):
+            for _ in range(2 if admitted_findings else 0):
                 try:
                     integrated = IntegratedRiskReport.model_validate(
                         _resolve_provider_result(
@@ -1997,8 +2110,13 @@ class AnalysisRunRepository:
                     )
                     synthesis_error = None
                     break
-                except Exception as exc:
+                except ValueError as exc:
+                    # A parsed response can be corrected once for schema/reference errors.
                     synthesis_error = exc
+                except Exception as exc:
+                    # Transport failures and malformed JSON go straight to deterministic synthesis.
+                    synthesis_error = exc
+                    break
             if integrated is None or synthesis_error is not None:
                 integrated = _deterministic_verified_report(
                     run,
@@ -2006,14 +2124,12 @@ class AnalysisRunRepository:
                     admitted_evidence,
                     sanitized_module_results,
                 )
-                run.research_limitations.append(
-                    "报告叙事模型不可用；报告由已验证 finding 与证据引用确定性合成。"
-                )
+                run.research_limitations.append(REPORT_SYNTHESIS_FALLBACK)
                 run.events.append(
                     _event(
                         "report_synthesis_fallback",
                         "orchestrator",
-                        "报告改由已验证证据确定性合成",
+                        "报告改由证据门禁记录确定性合成",
                         f"战略报告模型不可用：{type(synthesis_error).__name__ if synthesis_error else 'unknown'}。",
                         stage_key="report_generation",
                         action_label="证据合成",
@@ -2447,13 +2563,28 @@ class AnalysisRunRepository:
         self._save_run(run)
         return run
 
+    def _catalog_rule(self, rule_id: str | None) -> RiskRule | None:
+        """Return a catalog rule, or None for speculative/synthetic rule ids."""
+        if not rule_id:
+            return None
+        try:
+            return self.rule_repository.get_rule(rule_id)
+        except KeyError:
+            return None
+
     def _hybrid_search(self, run_id: str, finding: RiskFinding) -> list[dict[str, Any]]:
-        rule = self.rule_repository.get_rule(finding.rule_id)
+        rule = self._catalog_rule(finding.rule_id)
         payload = _payload_from_run(self.get(run_id))
-        queries = build_rule_search_queries(
-            rule,
-            user_requirement=payload.ipo_project_hint or "",
+        queries = (
+            build_rule_search_queries(
+                rule,
+                user_requirement=payload.ipo_project_hint or "",
+            )
+            if rule is not None
+            else _finding_search_queries(finding)
         )
+        if not queries:
+            return []
         cache_key = hashlib.sha256(
             f"{run_id}|{finding.rule_id}|{'|'.join(queries)}".encode("utf-8")
         ).hexdigest()
@@ -2481,7 +2612,11 @@ class AnalysisRunRepository:
                     vector_weight=0.35 if query_index < 3 else 0.65,
                 )
             )
-        candidates = rerank_rule_candidates(recalled, rule=rule, limit=5)
+        candidates = (
+            rerank_rule_candidates(recalled, rule=rule, limit=5)
+            if rule is not None
+            else _dedupe_rank_candidates(recalled, limit=5)
+        )
         self.search_cache.set(cache_key, candidates)
         return candidates
 
@@ -2532,12 +2667,13 @@ class AnalysisRunRepository:
             if payload.document_text.strip():
                 return []
             raise
-        rule = self.rule_repository.get_rule(target_finding.rule_id)
-        queries = list(
-            dict.fromkeys(
-                [search_query, *build_rule_search_queries(rule, user_requirement=query or "")]
-            )
-        )[:6]
+        rule = self._catalog_rule(target_finding.rule_id)
+        rule_queries = (
+            build_rule_search_queries(rule, user_requirement=query or "")
+            if rule is not None
+            else []
+        )
+        queries = list(dict.fromkeys([search_query, *rule_queries]))[:6]
         recalled: list[dict[str, Any]] = []
         for query_index, rewritten_query in enumerate(queries):
             recalled.extend(
@@ -2550,7 +2686,11 @@ class AnalysisRunRepository:
                     vector_weight=0.35 if query_index < 3 else 0.65,
                 )
             )
-        candidates = rerank_rule_candidates(recalled, rule=rule, limit=3)
+        candidates = (
+            rerank_rule_candidates(recalled, rule=rule, limit=3)
+            if rule is not None
+            else _dedupe_rank_candidates(recalled, limit=3)
+        )
         evidence: list[RunEvidence] = []
         for index, candidate in enumerate(candidates):
             evidence_id = str(eid) if eid and index == 0 else f"ev_{uuid.uuid4().hex[:10]}"
@@ -3110,7 +3250,8 @@ class AnalysisRunRepository:
                         current_stage=run.current_stage,
                         created_at=run.created_at,
                         completed_at=run.completed_at,
-                        data_cutoff_date=run.data_cutoff_date,
+                        # The SQL column is NOT NULL. The payload retains null.
+                        data_cutoff_date=run.data_cutoff_date or "",
                         inputs_frozen=run.inputs_frozen,
                         payload=dumped,
                     )
@@ -3122,6 +3263,7 @@ class AnalysisRunRepository:
                     row.status = run.status
                     row.current_stage = run.current_stage
                     row.completed_at = run.completed_at
+                    row.data_cutoff_date = run.data_cutoff_date or ""
                     row.inputs_frozen = run.inputs_frozen
                     row.payload = dumped
                 session.commit()
@@ -3210,6 +3352,48 @@ class AnalysisRunRepository:
             _write_yaml_atomic_unlocked(self.evidence_library_path, items)
 
 
+
+def _finding_search_queries(finding: RiskFinding) -> list[str]:
+    parts = [
+        finding.title,
+        finding.category,
+        " ".join(finding.matched_terms),
+        finding.reasoning_summary,
+    ]
+    return list(dict.fromkeys(part.strip() for part in parts if part and part.strip()))
+
+
+def _dedupe_rank_candidates(
+    candidates: Iterable[dict[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Dedupe and score-rank chunks when no catalog rule is available to rerank."""
+
+    ranked: list[dict[str, Any]] = []
+    for candidate in candidates:
+        raw_score = float(candidate.get("retrieval_score", candidate.get("score", 0.0)) or 0.0)
+        enriched = dict(candidate)
+        enriched["retrieval_score"] = raw_score
+        relevance = candidate.get("relevance_score")
+        enriched["relevance_score"] = float(raw_score if relevance is None else relevance)
+        enriched.setdefault("matched_anchors", list(candidate.get("matched_anchors") or []))
+        enriched["score"] = enriched["relevance_score"]
+        ranked.append(enriched)
+    ranked.sort(
+        key=lambda item: (
+            float(item.get("relevance_score") or 0.0),
+            float(item.get("retrieval_score") or 0.0),
+        ),
+        reverse=True,
+    )
+    strongest_by_block = {}
+    for item in ranked:
+        key = (item.get("document_id"), item.get("block_id"), item.get("page_number"))
+        strongest_by_block.setdefault(key, item)
+    return list(strongest_by_block.values())[:limit]
+
+
 def _payload_from_run(run: AnalysisRun) -> AnalysisRunCreate:
     raw = run.input_payload
     if isinstance(raw, AnalysisRunCreate):
@@ -3220,6 +3404,7 @@ def _payload_from_run(run: AnalysisRun) -> AnalysisRunCreate:
     return AnalysisRunCreate(
         company_name=run.company_name,
         stock_code=summary.get("stock_code"),
+        data_cutoff_date=run.data_cutoff_date,
         document_text=summary.get("document_text_preview", ""),
         structured_data={key: "" for key in summary.get("structured_data_keys", [])},
     )
@@ -3983,7 +4168,6 @@ def _deterministic_verified_report(
     return IntegratedRiskReport(
         title=f"{run.company_name} IPO 风险分析报告",
         executive_summary=(
-            f"基于已验证的 {len(findings)} 条风险判断与招股书证据锚点生成。"
             "报告保留探索性风险、外部反证和研究限制；总体等级以冻结评分为准。"
         ),
         overall_risk_level="unrated",
@@ -4008,7 +4192,7 @@ def _deterministic_verified_report(
         ],
         risk_themes=themes,
         recommendations=["持续跟踪各风险判断对应的经营数据、监管事件和上市后行情。"],
-        limitations=["报告叙事模型不可用，已采用证据保真确定性合成。"],
+        limitations=[REPORT_SYNTHESIS_FALLBACK],
     )
 
 
@@ -4151,7 +4335,11 @@ def _build_trace_view(run: AnalysisRun) -> AnalysisTrace:
         TraceEvidenceItem(
             id=item.evidence_id,
             source="官方",
-            title=f"{item.section_path} P.{item.page_number}",
+            title=(
+                f"{item.section_path} · 摘录页 P.{item.page_number}"
+                if item.locator_kind == "pdf_page" and item.page_number is not None
+                else item.section_path
+            ),
             conf=round(item.relevance_score, 4),
             time="近实时",
             page=item.page_number,
@@ -4177,19 +4365,60 @@ def _is_execution_report_event(event: dict[str, Any]) -> bool:
         "arbitration_completed",
         "debate_completed",
         "report_section_generated",
+        "report_synthesis_fallback",
         "qa_issue_found",
+        "qa_no_verified_findings",
         "qa_passed",
         "run_completed",
         "stage_failed",
     }
 
 
-def _build_analysis_progress(run: AnalysisRun) -> AnalysisProgress:
+def _build_analysis_progress(
+    run: AnalysisRun, document: DocumentAsset | None = None
+) -> AnalysisProgress:
     stored = run.progress or {}
     pdf_data = dict(stored.get("pdf") or {})
     index_data = dict(stored.get("index") or {})
-    if not pdf_data or pdf_data.get("status") == "pending":
-        parsed_pages = max((item.page_number for item in run.document_blocks), default=0)
+    if document is not None:
+        state = document.processing_status
+        ready = state == "ready"
+        failed = state in {"failed", "interrupted"}
+        active = state == "processing"
+        has_parse_ticks = active and pdf_data.get("status") == "parsing"
+        pdf_data = {
+            "status": "completed" if ready else "failed" if failed else "parsing" if active else "pending",
+            "total_pages": document.page_count,
+            "parsed_pages": (
+                document.page_count if ready else pdf_data.get("parsed_pages", 0) if has_parse_ticks else 0
+            ),
+            "parsed_blocks": (
+                document.block_count if ready else pdf_data.get("parsed_blocks", 0) if has_parse_ticks else 0
+            ),
+            "error": document.processing_error_message,
+        }
+        indexed = document.indexed_chunk_count
+        total = document.block_count
+        if failed:
+            index_status = "failed"
+        elif active:
+            index_status = "indexing"
+        elif not ready:
+            index_status = "pending"
+        elif indexed is None:
+            index_status = "unavailable"
+        elif indexed > 0 and indexed >= total:
+            index_status = "completed"
+        else:
+            index_status = "incomplete"
+        index_data = {
+            "status": index_status,
+            "indexed_blocks": indexed or 0,
+            # Registered documents may only expose the chunks written so far.
+            "total_blocks": 0 if not ready and total == indexed else total,
+        }
+    elif not pdf_data or pdf_data.get("status") == "pending":
+        parsed_pages = _pdf_page_ceiling(run.document_blocks)
         if parsed_pages:
             pdf_data = {
                 "status": "completed",
@@ -4197,11 +4426,8 @@ def _build_analysis_progress(run: AnalysisRun) -> AnalysisProgress:
                 "total_pages": parsed_pages,
                 "parsed_blocks": len(run.document_blocks),
             }
-            index_data = {
-                "status": "completed" if run.status == "completed" else "pending",
-                "indexed_blocks": len(run.document_blocks) if run.status == "completed" else 0,
-                "total_blocks": len(run.document_blocks),
-            }
+            if not index_data:
+                index_data = {"status": "unavailable", "total_blocks": len(run.document_blocks)}
     pdf = PdfProgress.model_validate(pdf_data)
     index = IndexProgress.model_validate(index_data)
     assignments = run.strategy_plan.get("assignments") or []

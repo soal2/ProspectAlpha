@@ -133,6 +133,7 @@ class DocumentAsset(BaseModel):
     page_count: int
     text_chars: int
     block_count: int
+    indexed_chunk_count: int | None = Field(default=None, exclude=True)
     processing_status: Literal[
         "uploaded", "queued", "processing", "ready", "failed", "interrupted"
     ] = "ready"
@@ -308,7 +309,14 @@ class DocumentRepository:
             with self.session_factory() as session:
                 row = session.get(DocumentAssetRow, document_id)
                 if row is not None:
-                    return _asset_from_row(row)
+                    asset = _asset_from_row(row)
+                    has_index_backend = (
+                        self.chunk_indexer is not None
+                        or session.get_bind().dialect.name == "postgresql"
+                    )
+                    if has_index_backend and asset.content_type == "application/pdf":
+                        asset.indexed_chunk_count, _ = self._indexed_chunk_stats(document_id)
+                    return asset
                 registered = session.get(ProspectusDocumentRow, document_id)
             if registered is None:
                 raise KeyError(document_id)
@@ -1050,15 +1058,16 @@ def _asset_from_registered_row(
         page_count=page_count,
         text_chars=max(0, int(text_chars)),
         block_count=block_count,
+        indexed_chunk_count=block_count,
         processing_status=(
-            "ready"
-            if block_count > 0 or row.status == "indexed"
-            else "failed"
+            "failed"
             if row.status == "failed"
             else "interrupted"
             if row.status == "interrupted"
             else "processing"
             if row.status == "processing"
+            else "ready"
+            if block_count > 0 or row.status == "indexed"
             else "queued"
         ),
         processing_error_code=row.processing_error_code,

@@ -242,7 +242,7 @@ export function PdfViewer({
         <ChevronLeft className="size-4" />
       </button>
       <span className="tabular">
-        {currentPage} / {pageCount || "—"}
+        摘录页 {currentPage} / {pageCount || "—"}
       </span>
       <button
         onClick={() => setCurrentPage((value) => Math.min(pageCount || value, value + 1))}
@@ -280,7 +280,7 @@ export function PdfViewer({
           onClick={() => setCurrentPage(highlight.page)}
           className="ml-auto rounded-full bg-amber-400/20 px-3 py-1 text-amber-700 hover:bg-amber-400/30"
         >
-          跳到高亮页 P.{highlight.page}
+          跳到摘录高亮页 P.{highlight.page}
         </button>
       ) : null}
     </div>
@@ -326,7 +326,7 @@ export function PdfViewer({
           <DialogTitle className="font-serif text-base">{title ?? "招股书原文"}</DialogTitle>
           <DialogDescription className="text-xs">
             {highlight?.label
-              ? `${highlight.label} · 第 ${highlight.page} 页高亮`
+              ? `${highlight.label} · 摘录第 ${highlight.page} 页高亮`
               : `文档 ${documentId}`}
           </DialogDescription>
         </DialogHeader>

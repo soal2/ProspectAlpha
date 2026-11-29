@@ -41,7 +41,7 @@ export function evidenceLocationLabel(item: EvidenceLocationSource): string {
       parts.push(`文本偏移 ${item.char_start ?? 0}–${item.char_end ?? 0}`);
     }
   } else {
-    parts.push(pages.map((page) => `P.${page}`).join("、"));
+    parts.push(`摘录页 ${pages.map((page) => `P.${page}`).join("、")}`);
   }
   if (item.table_header) parts.push(`表头 ${item.table_header}`);
   if (item.table_row) parts.push(`行 ${item.table_row}`);

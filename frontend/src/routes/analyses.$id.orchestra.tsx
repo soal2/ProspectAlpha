@@ -1,3 +1,4 @@
+import { eventDisplay, formatShanghaiTime } from "@/lib/analysis-display";
 import { createFileRoute, getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -56,7 +57,11 @@ export const Route = createFileRoute("/analyses/$id/orchestra")({
 });
 
 const TERMINAL = new Set(["completed", "failed"]);
-const PAUSED = new Set(["awaiting_expert_selection"]);
+const PAUSED = new Set([
+  "awaiting_expert_selection",
+  "awaiting_industry_confirmation",
+  "awaiting_human_review",
+]);
 
 function OrchestraPage() {
   const api = getRouteApi("/analyses/$id");
@@ -82,6 +87,7 @@ function OrchestraPage() {
   const teamState = run.team_state ?? [];
   const stageStatus = deriveStageStatus(events, run.current_stage, run.status);
   const paused = PAUSED.has(run.status);
+  const selectingExperts = run.status === "awaiting_expert_selection";
   const completedModuleIds = new Set(
     (run.module_results ?? []).map((item) => String(item.module_id ?? "")).filter(Boolean),
   );
@@ -97,28 +103,39 @@ function OrchestraPage() {
     if (TERMINAL.has(run.status) || PAUSED.has(run.status)) return;
     const controller = new AbortController();
     setStreamError(null);
-    streamAnalysisRun(
-      id,
-      (event) => setEvents((current) => appendUniqueEvent(current, event)),
-      (latestRun) => {
-        setRun(latestRun);
-        setEvents(latestRun.events ?? []);
-      },
-      { signal: controller.signal },
-    ).catch((error: unknown) => {
-      if (error instanceof DOMException && error.name === "AbortError") return;
-      setStreamError(error instanceof Error ? error.message : "stream failed");
-    });
-    return () => controller.abort();
+    let retry: number | undefined;
+    function connect() {
+      void streamAnalysisRun(
+        id,
+        (event) => setEvents((current) => appendUniqueEvent(current, event)),
+        (latestRun) => {
+          setStreamError(null);
+          setRun(latestRun);
+          setEvents(latestRun.events ?? []);
+        },
+        { signal: controller.signal },
+      ).catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setStreamError(error instanceof Error ? error.message : "实时流连接失败");
+        retry = window.setTimeout(connect, 3000);
+      });
+    }
+    connect();
+    return () => {
+      controller.abort();
+      if (retry !== undefined) window.clearTimeout(retry);
+    };
     // Status updates arrive inside the stream; reconnect only after an explicit resume.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, run.run_id, streamEpoch]);
 
   useEffect(() => {
-    if (TERMINAL.has(run.status)) return;
+    if (!PAUSED.has(run.status)) return;
+    let cancelled = false;
     const timer = setInterval(() => {
       getAnalysisRun(id)
         .then((fresh) => {
+          if (cancelled) return;
           if (PAUSED.has(run.status) && !PAUSED.has(fresh.status)) {
             setStreamEpoch((value) => value + 1);
           }
@@ -128,10 +145,14 @@ function OrchestraPage() {
           );
         })
         .catch((error: unknown) => {
-          if (isRetryableApiError(error)) setStreamError(error.message);
+          if (!cancelled && isRetryableApiError(error) && error instanceof Error)
+            setStreamError(error.message);
         });
     }, 1500);
-    return () => clearInterval(timer);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
   }, [id, run.status]);
 
   useEffect(() => {
@@ -176,7 +197,7 @@ function OrchestraPage() {
             </span>
           ) : paused ? (
             <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 px-2 py-1 text-amber-700">
-              <PauseCircle className="size-3" /> 等待人工选择专家
+              <PauseCircle className="size-3" /> 分析已暂停
             </span>
           ) : (
             <span className="inline-flex items-center gap-1">
@@ -200,7 +221,7 @@ function OrchestraPage() {
         </div>
       </header>
 
-      {paused ? (
+      {selectingExperts ? (
         <ExpertSelectionPanel
           options={options}
           selectedAgents={selectedAgents}
@@ -345,14 +366,16 @@ function OrchestraPage() {
                     </span>
                     {event.created_at ? (
                       <span className="ml-auto shrink-0 tabular">
-                        {formatClock(event.created_at)}
+                        {formatShanghaiTime(event.created_at)}
                       </span>
                     ) : null}
                   </div>
-                  <div className="mt-1 text-[12px] font-medium leading-snug">{event.title}</div>
+                  <div className="mt-1 text-[12px] font-medium leading-snug">
+                    {eventDisplay(event).title}
+                  </div>
                   {event.summary ? (
                     <div className="mt-0.5 text-[10.5px] leading-relaxed text-muted-foreground">
-                      {event.summary}
+                      {eventDisplay(event).summary}
                     </div>
                   ) : null}
                 </motion.div>
@@ -738,15 +761,4 @@ function appendUniqueEvent(current: AnalysisRunEvent[], event: AnalysisRunEvent)
       item.title === event.title,
   );
   return duplicate ? current : [...current, event];
-}
-
-function formatClock(value: string) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(date);
 }

@@ -12,6 +12,7 @@ revisions are not required for the stamp. It does not delete rows.
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Lock
 
 from alembic import command
 from alembic.config import Config
@@ -23,18 +24,24 @@ from riskagent.database import make_engine
 
 BASELINE_REVISION = "0001_baseline"
 MIGRATIONS_DIR = Path(__file__).resolve().parent
+# Alembic installs its environment proxy at module scope across all databases.
+_MIGRATION_LOCK = Lock()
 
 
 def upgrade_database(database_url: str | None = None) -> str:
     """Upgrade the ORM schema and any existing PostgreSQL RAG tables."""
 
     url = _normalize_url(database_url)
-    command.upgrade(_config(url), "head")
-    upgrade_rag_schema(url)
-    revision = current_revision(url)
-    if revision != head_revision():
-        raise RuntimeError(f"迁移结束后修订为 {revision}，不是 {head_revision()}。")
-    return revision
+    with _MIGRATION_LOCK:
+        head = head_revision()
+        revision = current_revision(url)
+        if revision != head:
+            command.upgrade(_config(url), "head")
+            revision = current_revision(url)
+        upgrade_rag_schema(url)
+        if revision != head:
+            raise RuntimeError(f"迁移结束后修订为 {revision}，不是 {head}。")
+        return revision
 
 
 def stamp_baseline(database_url: str | None = None, *, confirm: bool = False) -> str:
@@ -48,30 +55,34 @@ def stamp_baseline(database_url: str | None = None, *, confirm: bool = False) ->
             "缺表或缺列时请改跑 upgrade。"
         )
     url = _normalize_url(database_url)
-    engine = make_engine(url)
-    with engine.connect() as connection:
-        current = MigrationContext.configure(connection).get_current_revision()
-        if current == head_revision():
-            return current
-        if current is not None:
-            raise RuntimeError(f"数据库已经在修订 {current}，不能再打基线。")
-        from riskagent.migrations.baseline import baseline_schema_problems
+    with _MIGRATION_LOCK:
+        engine = make_engine(url)
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+            if current == head_revision():
+                return current
+            if current is not None:
+                raise RuntimeError(f"数据库已经在修订 {current}，不能再打基线。")
+            from riskagent.migrations.baseline import baseline_schema_problems
 
-        problems = baseline_schema_problems(connection)
-    if problems:
-        raise RuntimeError("当前库还不能打基线，请改跑 upgrade：" + "；".join(problems))
-    command.stamp(_config(url), BASELINE_REVISION)
-    # The empty extension revision is applied by upgrade, not by stamp. An
-    # operator who only stamps must still run upgrade to reach head.
-    command.upgrade(_config(url), "head")
-    return current_revision(url)
+            problems = baseline_schema_problems(connection)
+        if problems:
+            raise RuntimeError("当前库还不能打基线，请改跑 upgrade：" + "；".join(problems))
+        command.stamp(_config(url), BASELINE_REVISION)
+        # The empty extension revision is applied by upgrade, not by stamp. An
+        # operator who only stamps must still run upgrade to reach head.
+        command.upgrade(_config(url), "head")
+        return current_revision(url)
 
 
 def current_revision(database_url: str | None = None) -> str | None:
     url = _normalize_url(database_url)
     engine = make_engine(url)
-    with engine.connect() as connection:
-        return MigrationContext.configure(connection).get_current_revision()
+    try:
+        with engine.connect() as connection:
+            return MigrationContext.configure(connection).get_current_revision()
+    finally:
+        engine.dispose()
 
 
 def head_revision() -> str:

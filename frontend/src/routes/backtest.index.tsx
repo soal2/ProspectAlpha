@@ -1,3 +1,4 @@
+import { backtestListMessage } from "@/lib/workspace-status";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Plus, Play, CheckCircle2, Loader2 } from "lucide-react";
 import { useState, useEffect } from "react";
@@ -18,17 +19,20 @@ export const Route = createFileRoute("/backtest/")({
 });
 
 function BacktestIndex() {
-  const [backtests, setBacktests] = useState<BacktestSummary[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [backtests, setBacktests] = useState<BacktestSummary[]>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const listMessage = backtestListMessage(backtests?.length, loadFailed);
 
   useEffect(() => {
     let cancelled = false;
-    getBacktests().then((data) => {
-      if (!cancelled) {
-        setBacktests(data);
-        setLoading(false);
-      }
-    });
+    void getBacktests().then(
+      (data) => {
+        if (!cancelled) setBacktests(data);
+      },
+      () => {
+        if (!cancelled) setLoadFailed(true);
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -59,7 +63,7 @@ function BacktestIndex() {
       </div>
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {backtests.length > 0 && (
+        {backtests && backtests.length > 0 && (
           <>
             <Kpi label="累计回测任务" value={String(backtests.length)} />
             <Kpi
@@ -103,7 +107,14 @@ function BacktestIndex() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {backtests.map((b) => (
+            {listMessage && (
+              <tr>
+                <td colSpan={9} className="px-4 py-8 text-center text-muted-foreground">
+                  <span role={loadFailed ? "alert" : "status"}>{listMessage}</span>
+                </td>
+              </tr>
+            )}
+            {backtests?.map((b) => (
               <tr key={b.id} className="hover:bg-muted/30">
                 <td className="px-4 py-3">
                   <div className="font-medium">{b.name}</div>

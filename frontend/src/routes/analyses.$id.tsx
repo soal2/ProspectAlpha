@@ -1,3 +1,4 @@
+import { offerPriceDisplay } from "@/lib/analysis-credibility";
 import { createFileRoute, Link, Outlet, useRouterState, notFound } from "@tanstack/react-router";
 import { ArrowLeft, FileText, Network, Database, PlayCircle } from "lucide-react";
 import { getAnalysis } from "@/lib/data-service";
@@ -78,8 +79,8 @@ function AnalysisShell() {
               {analysis.name} · 港股IPO风险穿透预警报告
             </h1>
             <p className="mt-1 text-xs text-muted-foreground">
-              {analysis.industry} · 上市 {analysis.listingDate} · 发行价 HK$ {analysis.offerPrice} ·
-              发行规模 {analysis.offerSize}
+              {analysis.industry} · 上市 {analysis.listingDate} · 发行价{" "}
+              {offerPriceDisplay(analysis.offerPrice)} · 发行规模 {analysis.offerSize}
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-4">

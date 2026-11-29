@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from html import escape
 from typing import Any, Iterable
 from urllib.parse import urlparse
@@ -19,6 +20,16 @@ table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}th,td{bor
 ul{padding-left:20px}pre{white-space:pre-wrap;word-break:break-word;background:#f8fafc;padding:12px;border-radius:8px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
 a{color:#2563eb;word-break:break-all}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.metric{background:#f8fafc;border-radius:8px;padding:10px}.metric b{display:block;font-size:18px;color:#0f172a}
 """
+
+
+def annotate_risk_report_html(html: str, note: str) -> str:
+    if escape(note) in html:
+        return html
+    annotation = f'<aside class="card" aria-label="报告解读">{escape(note)}</aside>'
+    body = re.search(r"<body\b[^>]*>", html, flags=re.IGNORECASE)
+    if body:
+        return html[:body.end()] + annotation + html[body.end():]
+    return annotation + html
 
 
 def ensure_risk_report_html(

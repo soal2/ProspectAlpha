@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 from alembic import command
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 
+from riskagent.database import ensure_database_schema, make_engine
 from riskagent.migrations import (
     _config,
     current_revision,
@@ -389,3 +392,27 @@ def test_postgres_upgrade_preserves_rows():
     assert score.total_score == 10
     assert score.content_hash == ""
     assert "pinned_score" in sample_columns
+
+
+def test_concurrent_schema_checks_run_alembic_once_per_database(tmp_path, monkeypatch):
+    engines = [make_engine(f"sqlite:///{tmp_path / f'concurrent-{i}.db'}") for i in range(2)]
+    start = Barrier(8)
+    upgrade_calls = []
+    original_upgrade = command.upgrade
+
+    def record_upgrade(config, revision):
+        upgrade_calls.append(config.get_main_option("sqlalchemy.url"))
+        return original_upgrade(config, revision)
+
+    def check_schema(index):
+        start.wait(timeout=10)
+        ensure_database_schema(engines[index % len(engines)])
+
+    monkeypatch.setattr(command, "upgrade", record_upgrade)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(check_schema, range(8)))
+
+    for engine in engines:
+        ensure_database_schema(engine)
+        assert current_revision(str(engine.url)) == head_revision()
+    assert sorted(upgrade_calls) == sorted(str(engine.url) for engine in engines)

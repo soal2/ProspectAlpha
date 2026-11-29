@@ -113,9 +113,10 @@ Apple Silicon Mac 推荐 `MINERU_DEVICE=mps`；系统会启用
 
 ```bash
 cd frontend
-VITE_API_BASE_URL=http://127.0.0.1:8000 \
 pnpm dev --host 127.0.0.1 --port 5173
 ```
+
+本地使用 Vite 的同源 `/api` 代理。请将 `VITE_API_BASE_URL` 留空或取消设置。
 
 浏览器访问：
 
@@ -229,11 +230,7 @@ Docker 后端全栈包括：
 
 Docker Compose 会读取 `backend/.env` 中的模型密钥。全栈模式下 `ANALYSIS_EXECUTION_MODE=rq`，分析任务由 worker 执行；文档上传和文档问答 API 仍由 `api` 提供。
 
-前端不在当前 Compose 文件中，仍按“启动前端”一节运行，并保持：
-
-```bash
-VITE_API_BASE_URL=http://127.0.0.1:8000
-```
+前端不在当前 Compose 文件中，仍按“启动前端”一节运行。让 `VITE_API_BASE_URL` 保持未设置或为空，浏览器会请求同源的 `/api`，Vite 默认转发到 `http://127.0.0.1:8000`。
 
 ## 六、停止服务
 
@@ -292,7 +289,7 @@ metadata.page_number_base = 1
 curl http://127.0.0.1:8000/health
 ```
 
-- 前端启动时的 `VITE_API_BASE_URL` 必须是 `http://127.0.0.1:8000`；
+- 本地开发优先使用同源 `/api`。如果启动脚本导出了绝对的 `VITE_API_BASE_URL`，启动 Vite 前先取消该设置或将其置空；
 - 后端自动允许 `localhost`、`127.0.0.1` 和 `0.0.0.0` 的本地开发端口；远程前端域名仍必须加入 `.env` 的 `CORS_ALLOW_ORIGINS`；
 - 修改 Vite 环境变量后需要重启前端。
 

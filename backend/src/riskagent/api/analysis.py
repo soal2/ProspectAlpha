@@ -11,9 +11,12 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from riskagent.api.limits import ensure_within_count, max_analysis_runs
 from riskagent.reporting import ensure_risk_report_html
+from riskagent.reporting.flexible import report_evidence_note
+from riskagent.reporting.html import annotate_risk_report_html
 from riskagent.analysis_runs import (
     AnalysisRun,
     AnalysisRunCreate,
+    AnalysisRunSummary,
     AnalysisRunInputPatch,
     AnalysisProgress,
     AnalysisTrace,
@@ -54,9 +57,10 @@ def create_analysis_run(payload: AnalysisRunCreate) -> AnalysisRun:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
-@router.get("", response_model=list[AnalysisRun])
-def list_analysis_runs() -> list[AnalysisRun]:
-    return _repo().list_runs()
+@router.get("", response_model=list[AnalysisRunSummary] | list[AnalysisRun])
+def list_analysis_runs(include_events: bool = False) -> list[AnalysisRunSummary] | list[AnalysisRun]:
+    repo = _repo()
+    return repo.list_runs() if include_events else repo.list_summaries()
 
 
 @router.get("/{run_id}", response_model=AnalysisRun)
@@ -112,11 +116,23 @@ def confirm_industry_profile(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
+@router.get("/{run_id}/risk-score")
+def get_frozen_risk_score(run_id: str) -> dict:
+    try:
+        return _repo().frozen_risk_score(run_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Frozen score not found") from exc
+
+
 @router.post("/{run_id}/risk-score")
 def freeze_risk_score(run_id: str) -> dict:
     """Freeze the offline, explainable score used by IPO backtests only."""
     try:
         run = _repo().get(run_id)
+        if run.status != "completed":
+            raise ValueError(
+                "Analysis run is incomplete; absence of findings does not indicate low risk."
+            )
         return backtest_service.score_for_analysis_run(run)
     except KeyError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found") from exc
@@ -173,7 +189,9 @@ def get_skill_snapshot(run_id: str) -> dict[str, object]:
 
 
 @router.get("/{run_id}/stream")
-async def stream_analysis_run(run_id: str, after: int = 0) -> StreamingResponse:
+async def stream_analysis_run(
+    run_id: str, after: int = 0, progress: bool = False
+) -> StreamingResponse:
     try:
         run = _repo().get(run_id)
         if _should_resume(run):
@@ -189,6 +207,8 @@ async def stream_analysis_run(run_id: str, after: int = 0) -> StreamingResponse:
         seen_deltas: set[tuple[object, object]] = set()
         cursor = max(0, after)
         last_durable_sync = 0.0
+        last_progress_check = float("-inf")
+        previous_progress = None
         try:
             while True:
                 loop = asyncio.get_running_loop().time()
@@ -203,10 +223,21 @@ async def stream_analysis_run(run_id: str, after: int = 0) -> StreamingResponse:
                         seen_events.add(signature)
                         yield _sse_data(event)
                 run = _repo().get(run_id)
-                if run.status in {"awaiting_industry_confirmation", "awaiting_expert_selection"}:
+                paused = run.status in {
+                    "awaiting_industry_confirmation", "awaiting_expert_selection", "awaiting_human_review"
+                }
+                terminal = run.status in {"completed", "failed"}
+                stopped = paused or terminal
+                if progress and (stopped or loop - last_progress_check >= 1):
+                    last_progress_check = loop
+                    snapshot = _repo().progress_for_run(run)
+                    if snapshot != previous_progress:
+                        previous_progress = snapshot
+                        yield _sse_data({"type": "progress", "progress": snapshot.model_dump()})
+                if paused:
                     yield _sse_data({"type": "paused", "run": run.model_dump()})
                     return
-                if run.status in {"completed", "failed"}:
+                if terminal:
                     if not _repo().events(run_id, cursor):
                         yield _sse_data({"type": "done", "run": run.model_dump()})
                         return
@@ -349,7 +380,7 @@ def _analysis_report_html_response(run_id: str, *, download: bool) -> HTMLRespon
         limitations=run.report.limitations,
         evidence_index=run.report.evidence_index,
     )
-    run.report.html = html
+    html = annotate_risk_report_html(html, report_evidence_note(run))
     disposition = "attachment" if download else "inline"
     return HTMLResponse(
         content=html,

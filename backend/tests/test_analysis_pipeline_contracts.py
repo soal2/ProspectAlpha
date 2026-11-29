@@ -97,6 +97,7 @@ def test_completed_report_freezes_score_and_enters_t5_backtest(tmp_path, analysi
         AnalysisRunCreate(
             company_name="闭环测试 IPO",
             stock_code="0001.HK",
+            data_cutoff_date="2025-06-30",
             document_text="风险因素：公司存在关联交易、对赌和赎回安排，经营活动现金流持续为负。",
             confirm_defaults=True,
         )
@@ -348,7 +349,8 @@ def test_pdf_upload_drives_analysis_with_page_and_bbox_evidence(
     assert progress["pdf"]["parsed_pages"] == 1
     assert progress["pdf"]["total_pages"] == 1
     assert progress["pdf"]["parsed_blocks"] >= 1
-    assert progress["index"]["status"] == "completed"
+    assert progress["index"]["status"] == "unavailable"
+    assert progress["index"]["indexed_blocks"] == 0
 
     legacy_run = repo.get(run_id)
     legacy_run.progress = {}

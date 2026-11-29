@@ -130,11 +130,11 @@ class ResearchBudget(BaseModel):
 
 _INDUSTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("BIOPHARMA", "生物医药", ("药物", "临床", "药品", "生物制药", "管线", "研发候选")),
-    ("TECH", "科技与软件", ("软件", "平台", "算法", "云服务", "人工智能", "数据中心")),
+    ("TECH", "科技与软件", ("软件", "算法", "云服务", "人工智能", "数据中心")),
     ("CONSUMER", "消费与零售", ("零售", "门店", "消费者", "品牌", "经销商", "餐饮")),
     ("INDUSTRIAL", "工业制造", ("制造", "生产线", "工业", "原材料", "产能", "工厂")),
-    ("FINANCIAL", "金融服务", ("贷款", "保险", "证券", "资产管理", "利息收入", "金融服务")),
-    ("PROPERTY", "房地产", ("物业开发", "房地产", "土地储备", "租金", "建筑面积", "交付")),
+    ("FINANCIAL", "金融服务", ("贷款", "保险", "资产管理", "利息收入", "金融服务")),
+    ("PROPERTY", "房地产", ("物业开发", "房地产", "土地储备", "建筑面积")),
 )
 
 
@@ -142,12 +142,16 @@ def infer_industry_profile(blocks: list[ProspectusBlock]) -> IndustryProfile:
     """Deterministic fallback used only when the industry model is unavailable."""
 
     scores: list[tuple[int, str, str, tuple[str, ...]]] = []
+    text = "\n".join(block.text.lower() for block in blocks)
     for code, name, terms in _INDUSTRIES:
-        score = sum(block.text.lower().count(term.lower()) for block in blocks for term in terms)
-        scores.append((score, code, name, terms))
-    score, code, name, terms = max(scores, default=(0, "OTHER", "其他行业", ()), key=lambda item: item[0])
-    if score <= 0:
-        code, name = "OTHER", "其他行业"
+        hits = tuple(term for term in terms if term in text)
+        scores.append((len(hits), code, name, hits))
+    scores.sort(key=lambda item: item[0], reverse=True)
+    score, code, name, terms = scores[0]
+    # Repeating the same term cannot establish a business profile.
+    classified = score >= 2 and score > scores[1][0]
+    if not classified:
+        code, name, terms = "OTHER", "未分类", ()
     evidence = sorted(
         blocks,
         key=lambda block: sum(block.text.lower().count(term.lower()) for term in terms),
@@ -157,7 +161,7 @@ def infer_industry_profile(blocks: list[ProspectusBlock]) -> IndustryProfile:
         block.block_id
         for block in evidence
         if block.text.strip()
-        and (score <= 0 or any(term.lower() in block.text.lower() for term in terms))
+        and (not classified or any(term in block.text.lower() for term in terms))
     ][:3]
     if not evidence_ids:
         raise ValueError("Industry inference requires at least one non-empty prospectus block.")
@@ -165,8 +169,12 @@ def infer_industry_profile(blocks: list[ProspectusBlock]) -> IndustryProfile:
         code=code,
         name=name,
         rationale=(
-            f"招股书业务描述中与{name}相关的经营、产品和行业术语出现 {score} 次；"
-            "行业画像仅用于风险检索和同行分组，需由用户确认后冻结。"
+            (
+                f"招股书命中 {score} 个不同的{name}相关术语：{'、'.join(terms)}。"
+                if classified
+                else "招股书术语未形成明确的行业匹配，暂列未分类。"
+            )
+            + "行业画像仅用于风险检索和同行分组，需由用户确认后冻结。"
         ),
         evidence_ids=evidence_ids,
         evidence_pages=_pdf_pages(evidence, evidence_ids),

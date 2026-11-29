@@ -113,7 +113,9 @@ def test_report_artifact_previews_persisted_html_and_downloads(monkeypatch):
     assert preview.headers["content-type"].startswith("text/html")
     assert preview.headers["content-disposition"].startswith("inline")
     assert preview.headers["x-content-type-options"] == "nosniff"
-    assert preview.text == run.report.html
+    assert "独立核实" in preview.text
+    assert "<p>证据 ev_1</p>" in preview.text
+    assert run.report.html == "<!doctype html><html><body><h1>测试报告</h1><p>证据 ev_1</p></body></html>"
     assert download.headers["content-disposition"].startswith("attachment")
 
 

@@ -3,6 +3,7 @@ import json
 from types import SimpleNamespace
 
 import httpx
+import pytest
 
 from riskagent.hidden_risk import ResearchBudget, RiskHypothesis
 from riskagent.prediction.scorecard import WEIGHT_PROFILE, calculate_hidden_first_score
@@ -93,19 +94,22 @@ def test_research_runs_support_and_refutation_without_confidence_gate():
     assert result.hypotheses[0].counter_evidence_ids
 
 
-def test_post_cutoff_source_never_corroborates_prelisting_hypothesis():
+@pytest.mark.parametrize("cutoff", ["2024-12-31", None], ids=["post-cutoff", "unknown-cutoff"])
+def test_source_without_proven_prelisting_date_never_corroborates_hypothesis(cutoff):
     result = asyncio.run(
         HypothesisResearchModule(FakeAdapter(), FakeFetcher()).run(
             company_name="测试公司",
             hypotheses=[_hypothesis()],
             budget=ResearchBudget.for_depth("quick"),
-            data_cutoff_date="2024-12-31",
+            data_cutoff_date=cutoff,
         )
     )
 
     assert result.hypotheses[0].status == "reported"
     assert not result.hypotheses[0].external_evidence_ids
+    assert len(result.sources) == 2
     assert all(not item.eligible_pre_cutoff for item in result.sources)
+    assert research_ids_for_scoring(result.sources) == []
 
 
 def test_unknown_and_post_cutoff_sources_stay_out_of_evidence_and_score():

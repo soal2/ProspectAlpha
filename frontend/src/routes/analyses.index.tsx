@@ -1,3 +1,4 @@
+import { runStatusLabel } from "@/lib/analysis-display";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Plus, Search, Network, Trash2 } from "lucide-react";
 import { useState, useEffect, useMemo } from "react";
@@ -22,7 +23,7 @@ export const Route = createFileRoute("/analyses/")({
       { title: "我的分析 · ProspectAlpha IPO RiskAgent" },
       {
         name: "description",
-        content: "全部已完成的港股IPO风险穿透预警报告，结论可溯源，证据可沉淀。",
+        content: "查看 IPO 风险分析任务、执行状态及已有报告。",
       },
     ],
   }),
@@ -46,20 +47,27 @@ type AnalysisSort = "newest" | "oldest" | "evidence";
 function AnalysesIndex() {
   const [analyses, setAnalyses] = useState<AnalysisSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [keyword, setKeyword] = useState("");
   const [activeFilter, setActiveFilter] = useState<AnalysisFilter>("全部");
+  const [taskStatus, setTaskStatus] = useState("");
+  const statuses = [...new Set(analyses.map((analysis) => analysis.status))].sort();
   const [sortBy, setSortBy] = useState<AnalysisSort>("newest");
   const [deleteCandidate, setDeleteCandidate] = useState<AnalysisSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
-    getAnalyses().then((data) => {
-      if (!cancelled) {
-        setAnalyses(data);
-        setLoading(false);
-      }
-    });
+    getAnalyses()
+      .then((data) => {
+        if (!cancelled) {
+          setAnalyses(data);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -75,6 +83,7 @@ function AnalysesIndex() {
       ) {
         return false;
       }
+      if (taskStatus && analysis.status !== taskStatus) return false;
       if (activeFilter === "极高风险" && analysis.riskLevel !== "very_high") return false;
       if (activeFilter === "高风险" && analysis.riskLevel !== "high") return false;
       if (activeFilter === "中风险" && analysis.riskLevel !== "medium") return false;
@@ -90,7 +99,7 @@ function AnalysesIndex() {
       const delta = Date.parse(b.createdAt) - Date.parse(a.createdAt);
       return sortBy === "oldest" ? -delta : delta;
     });
-  }, [activeFilter, analyses, keyword, sortBy]);
+  }, [activeFilter, analyses, keyword, sortBy, taskStatus]);
 
   async function confirmDelete() {
     if (!deleteCandidate) return;
@@ -98,10 +107,10 @@ function AnalysesIndex() {
     try {
       await deleteAnalysisRun(deleteCandidate.id);
       setAnalyses((current) => current.filter((item) => item.id !== deleteCandidate.id));
-      toast.success(`已删除 ${deleteCandidate.name} 的分析报告`);
+      toast.success(`已删除 ${deleteCandidate.name} 的分析任务`);
       setDeleteCandidate(null);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "删除分析报告失败");
+      toast.error(error instanceof Error ? error.message : "删除分析任务失败");
     } finally {
       setDeleting(false);
     }
@@ -113,7 +122,7 @@ function AnalysesIndex() {
         <div>
           <h1 className="font-serif text-3xl font-semibold">我的分析</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            所有已完成的港股IPO风险穿透预警报告 · 结论可溯源、证据可沉淀
+            查看 IPO 风险分析任务、执行状态及已有报告
           </p>
         </div>
         <Link
@@ -145,9 +154,22 @@ function AnalysesIndex() {
           </button>
         ))}
         <select
+          aria-label="任务状态"
+          value={taskStatus}
+          onChange={(event) => setTaskStatus(event.target.value)}
+          className="h-8 rounded-full border border-border bg-card px-3 text-xs"
+        >
+          <option value="">全部任务状态</option>
+          {statuses.map((status) => (
+            <option key={status} value={status}>
+              {runStatusLabel(status)}
+            </option>
+          ))}
+        </select>
+        <select
           value={sortBy}
           onChange={(event) => setSortBy(event.target.value as AnalysisSort)}
-          aria-label="报告排序"
+          aria-label="任务排序"
           className="ml-auto h-8 rounded-full border border-border bg-card px-3 text-xs text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
         >
           <option value="newest">最新生成</option>
@@ -171,7 +193,7 @@ function AnalysesIndex() {
             <div className="relative h-32 bg-gradient-to-br from-[color:var(--sage-soft)] via-[color:var(--amber-soft)]/40 to-[color:var(--paper)]">
               <div className="absolute inset-0 grid-paper opacity-60" />
               <div className="absolute left-4 top-4">
-                <RiskBadge level={a.riskLevel} />
+                {a.hasReport && <RiskBadge level={a.riskLevel} />}
               </div>
               <div className="absolute right-4 top-4 rounded-md bg-background/80 px-2 py-1 text-[11px] tabular text-muted-foreground backdrop-blur">
                 {a.code}
@@ -181,14 +203,14 @@ function AnalysesIndex() {
                   风险评级
                 </div>
                 <div className="font-serif text-xl font-semibold text-foreground/80">
-                  {riskRatingLabel(a.riskLevel)}
+                  {a.hasReport ? riskRatingLabel(a.riskLevel) : "暂无报告"}
                 </div>
               </div>
             </div>
             <div className="flex flex-1 flex-col p-4">
-              <h3 className="font-medium leading-snug">{a.name} · 港股IPO风险穿透预警报告</h3>
+              <h3 className="font-medium leading-snug">{a.name} · IPO 风险分析</h3>
               <p className="mt-1 text-xs text-muted-foreground">
-                {a.industry} · 上市 {a.listingDate}
+                {runStatusLabel(a.status)} · {a.industry} · 上市 {a.listingDate}
               </p>
               <p className="mt-1 text-xs text-muted-foreground">
                 基于 {a.evidenceCount} 条证据 · {a.experts} 位专家协作生成 ·{" "}
@@ -205,7 +227,7 @@ function AnalysesIndex() {
                     type="button"
                     onClick={() => setDeleteCandidate(a)}
                     className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-destructive hover:bg-destructive/8"
-                    aria-label={`删除 ${a.name} 的分析报告`}
+                    aria-label={`删除 ${a.name} 的分析任务`}
                   >
                     <Trash2 className="size-3" /> 删除
                   </button>
@@ -217,11 +239,11 @@ function AnalysesIndex() {
                     <Network className="size-3" /> 链路
                   </Link>
                   <Link
-                    to="/analyses/$id/report"
+                    to={a.hasReport ? "/analyses/$id/report" : "/analyses/$id"}
                     params={{ id: a.id }}
                     className="inline-flex items-center rounded-full bg-primary/8 px-2.5 py-1 text-primary hover:bg-primary/12"
                   >
-                    报告 →
+                    {a.hasReport ? "报告 →" : "任务 →"}
                   </Link>
                 </div>
               </div>
@@ -229,9 +251,14 @@ function AnalysesIndex() {
           </article>
         ))}
       </div>
+      {loadFailed && (
+        <p role="alert" className="mt-6 text-sm text-destructive">
+          分析任务加载失败
+        </p>
+      )}
       {!loading && analyses.length > 0 && visibleAnalyses.length === 0 ? (
         <div className="mt-6 rounded-2xl border border-dashed border-border bg-card px-6 py-10 text-center text-sm text-muted-foreground">
-          没有符合当前筛选条件的分析报告。
+          没有符合当前筛选条件的分析任务。
         </div>
       ) : null}
       {!loading && analyses.length === 0 ? (
@@ -257,7 +284,7 @@ function AnalysesIndex() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>删除分析报告？</AlertDialogTitle>
+            <AlertDialogTitle>删除分析任务？</AlertDialogTitle>
             <AlertDialogDescription>
               {`将删除“${deleteCandidate?.name ?? ""}”的分析记录、报告和本次沉淀的证据；原始招股书文件会保留。此操作不可撤销。`}
             </AlertDialogDescription>
